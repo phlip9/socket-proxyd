@@ -1,9 +1,38 @@
-//! `listen-fds` is a library for retrieving externally passed file descriptors
-//! from a service manager like `systemd` or macOS's `launchd`.
+//! `listen-fds` is a library for retrieving externally passed sockets and file
+//! descriptors.
 //!
-//! Supported platforms:
+//! It is designed to work with various socket activation protocols, such as
+//! those used by:
+//! 1. service managers like [`systemd`] on Linux or [`launchd`] on macOS
+//! 2. socket passing utilities like [`systemfd`] on Linux or macOS
+//!
+//! ### Supported platforms:
+//!
 //! - Linux
 //! - macOS
+//!
+//! ### Environment variables:
+//!
+//! | Name                  | [`systemd`] | [`systemfd`] | [`launchd`] | Description |
+//! |-----------------------|-------------|--------------|-------------|-------------|
+//! | `LISTEN_FDS`          | ✅ | ✅ | ❌ | Number of file descriptors passed to the process |
+//! | `LISTEN_FDS_FIRST_FD` | ✅ | ✅ | ❌ | The first file descriptor passed to the process (default: 3) |
+//! | `LISTEN_FDNAMES`      | ✅ | ✅ | ✅ | Colon-separated file descriptor names passed to the process |
+//! | `LISTEN_PID`          | ✅ | ✅ | ✅ | The PID of the process intended to receive the file descriptors |
+//! | `LAUNCHED_BY_LAUNCHD` | ❌ | ❌ | ✅ | Set by [`launchd`] for the services it manages |
+//!
+//! ### Caveats:
+//!
+//! [`launchd`] on macOS doesn't tell us which file descriptors were passed to
+//! the process, so you will need to manually define the `LISTEN_FDNAMES`
+//! environment variable yourself in your service's `.plist` configuration.
+//!
+//! All file descriptors returned by this library will also be set to
+//! close-on-exec to prevent them from being inherited by child processes.
+//!
+//! [`systemd`]: https://systemd.io/
+//! [`systemfd`]: https://github.com/mitsuhiko/systemfd
+//! [`launchd`]: https://developer.apple.com/documentation/xpc
 
 use std::env;
 use std::io;
@@ -17,6 +46,7 @@ use crate::non_negative::NonNegativeCInt;
 
 const LISTEN_FDS_START: NonNegativeCInt = NonNegativeCInt::new_const(3);
 
+/// A collection of file descriptors passed to the process.
 #[cfg_attr(test, derive(Debug))]
 pub struct ListenFds {
     fd_count: NonNegativeCInt,
@@ -25,11 +55,41 @@ pub struct ListenFds {
     protocol: ActivationProtocol,
 }
 
+/// A raw file descriptor passed to the process.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub struct ListenRawFd<'a> {
     fd: RawFd,
     name: Option<&'a [u8]>,
 }
+
+/// The collected environment variables used by [`ListenFds`].
+struct Envs {
+    /// `$LISTEN_FDS`
+    fd_count: Option<NonNegativeCInt>,
+    /// `$LISTEN_FDS_FIRST_FD`
+    fd_offset: Option<NonNegativeCInt>,
+    /// `$LISTEN_FDNAMES`
+    fd_names: Option<Vec<u8>>,
+    /// `$LISTEN_PID`
+    listen_pid: Option<u32>,
+    /// The backend used to retrieve the file descriptors
+    protocol: ActivationProtocol,
+}
+
+/// The "protocol" used to activate a socket.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum ActivationProtocol {
+    /// Sockets are passed via `systemd`-ish environment variables like
+    /// `$LISTEN_FDS` or `$LISTEN_FDNAMES`, which tell us explicitly how many
+    /// sockets there are and which file descriptors they're at.
+    Systemdish,
+    /// `launchd` on macOS requires us to call `launch_activate_socket` _by name_
+    /// to get the actual file descriptors.
+    #[cfg(target_os = "macos")]
+    Launchd,
+}
+
+// --- impl ListenFds --- //
 
 impl ListenFds {
     pub fn from_env() -> io::Result<Self> {
@@ -230,18 +290,7 @@ impl<'a> Iterator for SystemdishRawFdIter<'a> {
     }
 }
 
-struct Envs {
-    /// `$LISTEN_FDS`
-    fd_count: Option<NonNegativeCInt>,
-    /// `$LISTEN_FDS_FIRST_FD`
-    fd_offset: Option<NonNegativeCInt>,
-    /// `$LISTEN_FDNAMES`
-    fd_names: Option<Vec<u8>>,
-    /// `$LISTEN_PID`
-    listen_pid: Option<u32>,
-    /// The backend used to retrieve the file descriptors
-    protocol: ActivationProtocol,
-}
+// --- impl Envs --- //
 
 impl Envs {
     fn from_env() -> Self {
@@ -283,18 +332,7 @@ impl Envs {
     }
 }
 
-/// The "protocol" used to activate a socket.
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-enum ActivationProtocol {
-    /// Sockets are passed via `systemd`-ish environment variables like
-    /// `$LISTEN_FDS` or `$LISTEN_FDNAMES`, which tell us explicitly how many
-    /// sockets there are and which file descriptors they're at.
-    Systemdish,
-    /// `launchd` on macOS requires us to call `launch_activate_socket` _by name_
-    /// to get the actual file descriptors.
-    #[cfg(target_os = "macos")]
-    Launchd,
-}
+// --- impl ActivationProtocol --- //
 
 impl ActivationProtocol {
     #[cfg(not(target_os = "macos"))]
@@ -402,28 +440,26 @@ mod test {
         assert_eq!(fds.protocol, ActivationProtocol::Systemdish);
         assert_fds(fds, vec![]);
 
-        let fds = ListenFds {
-            fd_count: NonNegativeCInt::new_const(2),
-            fd_offset: None,
-            fd_names: None,
-            protocol: ActivationProtocol::Systemdish,
-        };
         assert_fds(
-            fds,
+            ListenFds {
+                fd_count: NonNegativeCInt::new_const(2),
+                fd_offset: None,
+                fd_names: None,
+                protocol: ActivationProtocol::Systemdish,
+            },
             vec![
                 ListenRawFd { fd: 3, name: None },
                 ListenRawFd { fd: 4, name: None },
             ],
         );
 
-        let fds = ListenFds {
-            fd_count: NonNegativeCInt::new_const(2),
-            fd_offset: Some(NonNegativeCInt::new_const(10)),
-            fd_names: Some(b"fd1:fd2".to_vec()),
-            protocol: ActivationProtocol::Systemdish,
-        };
         assert_fds(
-            fds,
+            ListenFds {
+                fd_count: NonNegativeCInt::new_const(2),
+                fd_offset: Some(NonNegativeCInt::new_const(10)),
+                fd_names: Some(b"fd1:fd2".to_vec()),
+                protocol: ActivationProtocol::Systemdish,
+            },
             vec![
                 ListenRawFd {
                     fd: 10,
