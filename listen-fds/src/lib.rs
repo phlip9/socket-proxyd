@@ -142,6 +142,23 @@ impl ListenFds {
         }
     }
 
+    /// Unset the `LISTEN_FD*` environment variables.
+    ///
+    /// ### SAFETY
+    ///
+    /// This function has the same safety implications as [`env::remove_var`].
+    ///
+    /// To keep it simple, this is unsafe to call if there are any other threads
+    /// running in the same process. You should call this function early in
+    /// `main` before spawning any threads.
+    pub unsafe fn unset_envs() {
+        unsafe {
+            env::remove_var("LISTEN_FDS");
+            env::remove_var("LISTEN_FDS_FIRST_FD");
+            env::remove_var("LISTEN_FDNAMES");
+        }
+    }
+
     /// Returns an iterator over any [`ListenRawFd`]s passed to this process.
     ///
     /// All file descriptors will also be set to close-on-exec.
