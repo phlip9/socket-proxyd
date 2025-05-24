@@ -17,6 +17,7 @@ use crate::non_negative::NonNegativeCInt;
 
 const LISTEN_FDS_START: NonNegativeCInt = NonNegativeCInt::new_const(3);
 
+#[cfg_attr(test, derive(Debug))]
 pub struct ListenFds {
     fd_count: NonNegativeCInt,
     fd_offset: Option<NonNegativeCInt>,
@@ -24,9 +25,10 @@ pub struct ListenFds {
     protocol: ActivationProtocol,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub struct ListenRawFd<'a> {
-    pub fd: RawFd,
-    pub name: Option<&'a [u8]>,
+    fd: RawFd,
+    name: Option<&'a [u8]>,
 }
 
 impl ListenFds {
@@ -46,7 +48,6 @@ impl ListenFds {
         let protocol = envs.protocol;
         match (envs.fd_count, envs.fd_names) {
             // If only LISTEN_FDS is set, we can use it directly
-            // TODO(phlip9): warn on `launchd` + `LISTEN_FDS` only?
             (Some(fd_count), None) => Ok(Self {
                 fd_count,
                 fd_offset,
@@ -113,19 +114,17 @@ impl ListenFds {
         let mut fds = Vec::with_capacity(self.fd_count.to_usize());
         let fd_names = self.fd_names.as_deref().unwrap_or(&[]);
         for fd_name in fd_names.split(|&b| b == b':') {
-            let result = match launchd::activate_socket(fd_name) {
+            match launchd::activate_socket(fd_name) {
                 Ok(launchd_fds) => {
                     for &fd in launchd_fds.as_slice() {
-                        // Set the file descriptor to close-on-exec
-                        fd.set_cloexec().map(|()| ListenRawFd {
+                        result.push(Ok(ListenRawFd {
                             fd,
                             name: Some(fd_name),
-                        })
+                        }));
                     }
                 }
-                Err(err) => Err(err),
-            };
-            fds.push(result);
+                Err(err) => result.push(Err(err)),
+            }
         }
         fds.into_iter()
     }
@@ -138,6 +137,25 @@ impl ListenFds {
             protocol: ActivationProtocol::Systemdish,
         }
     }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.fd_count == NonNegativeCInt::ZERO && self.fd_names.is_none()
+    }
+}
+
+impl ListenRawFd<'_> {
+    /// Returns the file descriptor.
+    #[inline]
+    pub fn fd(&self) -> RawFd {
+        self.fd
+    }
+
+    /// Returns the name of the file descriptor, if available.
+    #[inline]
+    pub fn name(&self) -> Option<&[u8]> {
+        self.name
+    }
 }
 
 /// An iterator over [`io::Result<ListenRawFd>`]s.
@@ -147,10 +165,20 @@ impl<'a> Iterator for RawFdIter<'a> {
     type Item = io::Result<ListenRawFd<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.0 {
-            RawFdIterInner::Systemdish(iter) => iter.next(),
+        let next = match &mut self.0 {
+            RawFdIterInner::Systemdish(iter) => iter.next().map(Ok),
             #[cfg(target_os = "macos")]
             RawFdIterInner::Launchd(iter) => iter.next(),
+        };
+
+        // Set file descriptors to close-on-exec
+        if let Some(Ok(listen_fd)) = next {
+            match listen_fd.fd.set_cloexec() {
+                Ok(()) => Some(Ok(listen_fd)),
+                Err(err) => Some(Err(err)),
+            }
+        } else {
+            next
         }
     }
 }
@@ -169,7 +197,7 @@ struct SystemdishRawFdIter<'a> {
 }
 
 impl<'a> Iterator for SystemdishRawFdIter<'a> {
-    type Item = io::Result<ListenRawFd<'a>>;
+    type Item = ListenRawFd<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.fd_idx >= self.fd_count {
@@ -198,8 +226,7 @@ impl<'a> Iterator for SystemdishRawFdIter<'a> {
 
         self.fd_idx.inc();
 
-        // Set the file descriptor to close-on-exec
-        Some(fd.set_cloexec().map(|()| ListenRawFd { fd, name }))
+        Some(ListenRawFd { fd, name })
     }
 }
 
@@ -257,6 +284,7 @@ impl Envs {
 }
 
 /// The "protocol" used to activate a socket.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum ActivationProtocol {
     /// Sockets are passed via `systemd`-ish environment variables like
     /// `$LISTEN_FDS` or `$LISTEN_FDNAMES`, which tell us explicitly how many
@@ -284,6 +312,7 @@ impl ActivationProtocol {
     }
 }
 
+/// Count the number of file descriptors in `LISTEN_FDNAMES`.
 #[inline(never)]
 fn count_fd_names(fd_names: &[u8]) -> io::Result<NonNegativeCInt> {
     let count = fd_names.iter().filter(|&&b| b == b':').count() + 1;
@@ -309,5 +338,102 @@ impl RawFdExt for RawFd {
         } else {
             Err(io::Error::last_os_error())
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_listen_fds_with_env() {
+        // Handle empty env
+        let fds = ListenFds::with_envs(Envs::empty()).unwrap();
+        assert_eq!(fds.fd_count, NonNegativeCInt::ZERO);
+        assert_eq!(fds.fd_offset, None);
+        assert_eq!(fds.fd_names, None);
+
+        // Handle all envs set
+        let fds = ListenFds::with_envs(Envs {
+            fd_count: Some(NonNegativeCInt::new_const(2)),
+            fd_offset: Some(NonNegativeCInt::new_const(10)),
+            fd_names: Some(b"fd1:fd2".to_vec()),
+            listen_pid: Some(std::process::id()),
+            protocol: ActivationProtocol::Systemdish,
+        })
+        .unwrap();
+        assert_eq!(fds.fd_count, NonNegativeCInt::new_const(2));
+        assert_eq!(fds.fd_offset, Some(NonNegativeCInt::new_const(10)));
+        assert_eq!(fds.fd_names, Some(b"fd1:fd2".to_vec()));
+
+        // Ignore if LISTEN_PID is not our PID
+        assert!(
+            ListenFds::with_envs(Envs {
+                fd_count: Some(NonNegativeCInt::new_const(2)),
+                fd_offset: None,
+                fd_names: None,
+                listen_pid: Some(0), // not our PID
+                protocol: ActivationProtocol::Systemdish,
+            })
+            .unwrap()
+            .is_empty()
+        );
+
+        // Handle LISTEN_FDS and LISTEN_FDNAMES mismatch
+        ListenFds::with_envs(Envs {
+            fd_count: Some(NonNegativeCInt::new_const(2)),
+            fd_offset: None,
+            fd_names: Some(b"fd1:fd2:fd3".to_vec()), // 3 names, but 2 fds
+            listen_pid: None,
+            protocol: ActivationProtocol::Systemdish,
+        })
+        .unwrap_err();
+    }
+
+    #[test]
+    fn test_listen_fds_systemdish_raw_fd_iter() {
+        #[track_caller]
+        fn assert_fds(fds: ListenFds, expected: Vec<ListenRawFd>) {
+            let actual_raw_fds = fds.systemd_raw_fd_iter().collect::<Vec<_>>();
+            assert_eq!(actual_raw_fds, expected);
+        }
+
+        let fds = ListenFds::empty();
+        assert_eq!(fds.protocol, ActivationProtocol::Systemdish);
+        assert_fds(fds, vec![]);
+
+        let fds = ListenFds {
+            fd_count: NonNegativeCInt::new_const(2),
+            fd_offset: None,
+            fd_names: None,
+            protocol: ActivationProtocol::Systemdish,
+        };
+        assert_fds(
+            fds,
+            vec![
+                ListenRawFd { fd: 3, name: None },
+                ListenRawFd { fd: 4, name: None },
+            ],
+        );
+
+        let fds = ListenFds {
+            fd_count: NonNegativeCInt::new_const(2),
+            fd_offset: Some(NonNegativeCInt::new_const(10)),
+            fd_names: Some(b"fd1:fd2".to_vec()),
+            protocol: ActivationProtocol::Systemdish,
+        };
+        assert_fds(
+            fds,
+            vec![
+                ListenRawFd {
+                    fd: 10,
+                    name: Some(b"fd1"),
+                },
+                ListenRawFd {
+                    fd: 11,
+                    name: Some(b"fd2"),
+                },
+            ],
+        );
     }
 }

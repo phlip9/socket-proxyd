@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 /// A non-negative [`c_int`] wrapper.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[cfg_attr(test, derive(Debug))]
 #[repr(transparent)]
 pub struct NonNegativeCInt(c_int);
 
