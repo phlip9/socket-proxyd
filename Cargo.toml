@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = [
+    "listen-fds",
+    "socket-proxyd",
+]
+
+[workspace.package]
+authors = ["Philip Kannegaard Hayes <philiphayes9@gmail.com"]
+edition = "2024"
+license = "MIT"
