@@ -51,7 +51,7 @@ const LISTEN_FDS_START: NonNegativeCInt = NonNegativeCInt::new_const(3);
 pub struct ListenFds {
     fd_count: NonNegativeCInt,
     fd_offset: Option<NonNegativeCInt>,
-    fd_names: Option<Vec<u8>>,
+    fd_names: Option<Box<[u8]>>,
     protocol: ActivationProtocol,
 }
 
@@ -69,7 +69,7 @@ struct Envs {
     /// `$LISTEN_FDS_FIRST_FD`
     fd_offset: Option<NonNegativeCInt>,
     /// `$LISTEN_FDNAMES`
-    fd_names: Option<Vec<u8>>,
+    fd_names: Option<Box<[u8]>>,
     /// `$LISTEN_PID`
     listen_pid: Option<u32>,
     /// The backend used to retrieve the file descriptors
@@ -315,7 +315,8 @@ impl Envs {
             .ok()
             .as_deref()
             .and_then(NonNegativeCInt::parse);
-        let fd_names = env::var_os("LISTEN_FDNAMES").map(|s| s.into_encoded_bytes());
+        let fd_names =
+            env::var_os("LISTEN_FDNAMES").map(|s| s.into_encoded_bytes().into_boxed_slice());
 
         if fd_count.is_none() && fd_names.is_none() {
             return Envs::empty();
@@ -412,14 +413,14 @@ mod test {
         let fds = ListenFds::with_envs(Envs {
             fd_count: Some(NonNegativeCInt::new_const(2)),
             fd_offset: Some(NonNegativeCInt::new_const(10)),
-            fd_names: Some(b"fd1:fd2".to_vec()),
+            fd_names: Some(b"fd1:fd2".as_slice().into()),
             listen_pid: Some(std::process::id()),
             protocol: ActivationProtocol::Systemdish,
         })
         .unwrap();
         assert_eq!(fds.fd_count, NonNegativeCInt::new_const(2));
         assert_eq!(fds.fd_offset, Some(NonNegativeCInt::new_const(10)));
-        assert_eq!(fds.fd_names, Some(b"fd1:fd2".to_vec()));
+        assert_eq!(fds.fd_names, Some(b"fd1:fd2".as_slice().into()));
 
         // Ignore if LISTEN_PID is not our PID
         assert!(
@@ -438,7 +439,7 @@ mod test {
         ListenFds::with_envs(Envs {
             fd_count: Some(NonNegativeCInt::new_const(2)),
             fd_offset: None,
-            fd_names: Some(b"fd1:fd2:fd3".to_vec()), // 3 names, but 2 fds
+            fd_names: Some(b"fd1:fd2:fd3".as_slice().into()), // 3 names, but 2 fds
             listen_pid: None,
             protocol: ActivationProtocol::Systemdish,
         })
@@ -474,7 +475,7 @@ mod test {
             ListenFds {
                 fd_count: NonNegativeCInt::new_const(2),
                 fd_offset: Some(NonNegativeCInt::new_const(10)),
-                fd_names: Some(b"fd1:fd2".to_vec()),
+                fd_names: Some(b"fd1:fd2".as_slice().into()),
                 protocol: ActivationProtocol::Systemdish,
             },
             vec![
