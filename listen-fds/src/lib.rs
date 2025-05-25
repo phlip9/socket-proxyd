@@ -36,14 +36,14 @@
 
 use std::env;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::OwnedFd;
 
 mod internal;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod non_negative;
 
-use crate::internal::{ActivationProtocol, Envs, RawFdExt, RawFdIterInner};
+use crate::internal::{ActivationProtocol, Envs, RawFdIterInner};
 use crate::non_negative::NonNegativeCInt;
 
 /// A collection of file descriptors passed to the process.
@@ -55,15 +55,15 @@ pub struct ListenFds {
     protocol: ActivationProtocol,
 }
 
-/// A raw file descriptor passed to the process.
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub struct ListenRawFd<'a> {
-    fd: RawFd,
-    name: Option<&'a [u8]>,
+/// A file descriptor passed to the process.
+#[cfg_attr(test, derive(Debug))]
+pub struct ListenFd<'a> {
+    pub fd: OwnedFd,
+    pub name: Option<&'a [u8]>,
 }
 
-/// An iterator over [`io::Result<ListenRawFd>`]s.
-pub struct RawFdIter<'a>(RawFdIterInner<'a>);
+/// An iterator over [`io::Result<ListenFd>`]s.
+pub struct FdIter<'a>(RawFdIterInner<'a>);
 
 // --- impl ListenFds --- //
 
@@ -90,42 +90,26 @@ impl ListenFds {
         }
     }
 
-    /// Returns an iterator over any [`ListenRawFd`]s passed to this process.
+    /// Returns an iterator over any [`ListenFd`]s passed to this process.
     ///
-    /// All file descriptors will also be set to close-on-exec.
-    pub fn raw_fd_iter(&self) -> RawFdIter<'_> {
+    /// All returned file descriptors will be valid and set to close-on-exec.
+    pub fn fd_iter(&self) -> FdIter<'_> {
         match self.protocol {
             ActivationProtocol::Systemdish => {
-                RawFdIter(RawFdIterInner::Systemdish(self.systemd_raw_fd_iter()))
+                FdIter(RawFdIterInner::Systemdish(self.systemd_raw_fd_iter()))
             }
             #[cfg(target_os = "macos")]
             ActivationProtocol::Launchd => {
-                RawFdIter(RawFdIterInner::Launchd(self.launchd_raw_fd_iter()))
+                FdIter(RawFdIterInner::Launchd(self.launchd_raw_fd_iter()))
             }
         }
     }
 }
 
-// --- impl ListenRawFd --- //
+// --- impl FdIter --- //
 
-impl ListenRawFd<'_> {
-    /// Returns the file descriptor.
-    #[inline]
-    pub fn fd(&self) -> RawFd {
-        self.fd
-    }
-
-    /// Returns the name of the file descriptor, if available.
-    #[inline]
-    pub fn name(&self) -> Option<&[u8]> {
-        self.name
-    }
-}
-
-// --- impl RawFdIter --- //
-
-impl<'a> Iterator for RawFdIter<'a> {
-    type Item = io::Result<ListenRawFd<'a>>;
+impl<'a> Iterator for FdIter<'a> {
+    type Item = io::Result<ListenFd<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let next = match &mut self.0 {
@@ -134,14 +118,14 @@ impl<'a> Iterator for RawFdIter<'a> {
             RawFdIterInner::Launchd(iter) => iter.next(),
         };
 
-        // Set file descriptors to close-on-exec
-        if let Some(Ok(listen_fd)) = next {
-            match listen_fd.fd.set_cloexec() {
-                Ok(()) => Some(Ok(listen_fd)),
+        // Validate and convert RawFd to OwnedFd (also sets close-on-exec)
+        match next {
+            Some(Ok(listen_raw_fd)) => match listen_raw_fd.try_into_owned() {
+                Ok(listen_fd) => Some(Ok(listen_fd)),
                 Err(err) => Some(Err(err)),
-            }
-        } else {
-            next
+            },
+            Some(Err(err)) => Some(Err(err)),
+            None => None,
         }
     }
 }

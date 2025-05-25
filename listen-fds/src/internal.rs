@@ -1,10 +1,10 @@
 //! Internal implementation for `ListenFds`
 
 use crate::non_negative::NonNegativeCInt;
-use crate::{ListenFds, ListenRawFd};
+use crate::{ListenFd, ListenFds};
 use std::env;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 const LISTEN_FDS_START: NonNegativeCInt = NonNegativeCInt::new_const(3);
 
@@ -33,6 +33,13 @@ pub(crate) enum ActivationProtocol {
     /// to get the actual file descriptors.
     #[cfg(target_os = "macos")]
     Launchd,
+}
+
+/// A raw file descriptor with name, before validation and conversion to OwnedFd.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) struct ListenRawFd<'a> {
+    pub(crate) fd: RawFd,
+    pub(crate) name: Option<&'a [u8]>,
 }
 
 pub(crate) enum RawFdIterInner<'a> {
@@ -117,13 +124,13 @@ impl ListenFds {
             match launchd::activate_socket(fd_name) {
                 Ok(launchd_fds) => {
                     for &fd in launchd_fds.as_slice() {
-                        result.push(Ok(ListenRawFd {
+                        fds.push(Ok(ListenRawFd {
                             fd,
                             name: Some(fd_name),
                         }));
                     }
                 }
-                Err(err) => result.push(Err(err)),
+                Err(err) => fds.push(Err(err)),
             }
         }
         fds.into_iter()
@@ -241,6 +248,38 @@ impl ActivationProtocol {
     }
 }
 
+// --- impl ListenRawFd --- //
+
+impl<'a> ListenRawFd<'a> {
+    /// Validate that the file descriptor is open and convert it to an OwnedFd.
+    /// Also sets close-on-exec if not already set.
+    pub(crate) fn try_into_owned(self) -> io::Result<ListenFd<'a>> {
+        // Check if the file descriptor is valid and get current flags
+        let flags = unsafe { libc::fcntl(self.fd, libc::F_GETFD) };
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+
+        // Set close-on-exec if not already set
+        if (flags & libc::FD_CLOEXEC) == 0 {
+            let rv = unsafe { libc::fcntl(self.fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+            if rv == -1 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+
+        // SAFETY: We've validated that the file descriptor is open and valid
+        let owned_fd = unsafe { OwnedFd::from_raw_fd(self.fd) };
+
+        Ok(ListenFd {
+            fd: owned_fd,
+            name: self.name,
+        })
+    }
+}
+
+// --- misc --- //
+
 /// Count the number of file descriptors in `LISTEN_FDNAMES`.
 #[inline(never)]
 fn count_fd_names(fd_names: &[u8]) -> io::Result<NonNegativeCInt> {
@@ -251,25 +290,6 @@ fn count_fd_names(fd_names: &[u8]) -> io::Result<NonNegativeCInt> {
             "LISTEN_FDNAMES contains too many file descriptors",
         )
     })
-}
-
-// --- impl RawFdExt --- //
-
-pub(crate) trait RawFdExt {
-    /// Mark a file descriptor as close-on-exec.
-    fn set_cloexec(self) -> io::Result<()>;
-}
-
-impl RawFdExt for RawFd {
-    fn set_cloexec(self) -> io::Result<()> {
-        let fd = self;
-        let rv = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        if rv >= 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
 }
 
 #[cfg(test)]
