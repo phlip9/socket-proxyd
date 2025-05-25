@@ -1,0 +1,8 @@
+- Stay focused and keep changes limited to the task at hand
+- Performant > Maintainable > Compact
+- Commits should be atomic, self-contained, and pass all tests
+- First refactor to make the change easy, only then make the change
+- Parse don't validate
+- Use types to make illegal states unrepresentable
+- Only add substantive comments that explain WHY a block exists not WHAT it does
+- Engineer for testability
