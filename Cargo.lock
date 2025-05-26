@@ -64,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "lexopt",
+ "listen-fds",
  "log",
  "mio",
  "socket2",

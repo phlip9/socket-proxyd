@@ -70,7 +70,7 @@ pub struct FdIter<'a>(RawFdIterInner<'a>);
 impl ListenFds {
     /// Build a [`ListenFds`] from the current environment variables.
     pub fn from_env() -> io::Result<Self> {
-        Self::with_envs(Envs::from_env())
+        Envs::from_env().and_then(Self::with_envs)
     }
 
     /// Unset the `LISTEN_FD*` environment variables.

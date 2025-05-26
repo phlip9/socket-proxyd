@@ -1,10 +1,12 @@
 mod cli;
 
 use crate::cli::Args;
-
+use listen_fds::ListenFds;
 use log::info;
+use std::io;
 
-fn main() {
+fn main() -> io::Result<()> {
+    // Parse CLI arguments.
     let args = Args::from_env();
 
     // Build the stderr logger.
@@ -14,6 +16,11 @@ fn main() {
         .format_target(false)
         .format_timestamp(None)
         .init();
+
+    // Get the listener file descriptors from the env.
+    let _listen_fds = ListenFds::from_env()?;
+    // SAFETY: we unset the envs before spawning any threads, so this is safe.
+    unsafe { ListenFds::unset_envs() };
 
     match &args.destination {
         cli::Destination::UnixSocketPath(path) => {
@@ -30,4 +37,6 @@ fn main() {
     info!("Exit idle time: {:?}", args.exit_idle_time);
 
     // TODO: impl
+
+    Ok(())
 }

@@ -5,6 +5,7 @@ use crate::{ListenFd, ListenFds};
 use std::env;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::str::FromStr;
 
 const LISTEN_FDS_START: NonNegativeCInt = NonNegativeCInt::new_const(3);
 
@@ -190,33 +191,57 @@ impl<'a> Iterator for SystemdishRawFdIter<'a> {
 // --- impl Envs --- //
 
 impl Envs {
-    pub(crate) fn from_env() -> Self {
+    pub(crate) fn from_env() -> io::Result<Self> {
         let fd_count = env::var("LISTEN_FDS")
             .ok()
             .as_deref()
-            .and_then(NonNegativeCInt::parse);
+            .map(|s| {
+                NonNegativeCInt::parse(s).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "LISTEN_FDS must be a positive integer",
+                    )
+                })
+            })
+            .transpose()?;
         let fd_names =
             env::var_os("LISTEN_FDNAMES").map(|s| s.into_encoded_bytes().into_boxed_slice());
 
         if fd_count.is_none() && fd_names.is_none() {
-            return Envs::empty();
+            return Ok(Envs::empty());
         }
 
         let fd_offset = env::var("LISTEN_FDS_FIRST_FD")
             .ok()
             .as_deref()
-            .and_then(NonNegativeCInt::parse);
-        let listen_pid = env::var("LISTEN_PID").ok().and_then(|s| s.parse().ok());
+            .map(|s| {
+                NonNegativeCInt::parse(s).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "LISTEN_FDS_FIRST_FD must be a positive integer",
+                    )
+                })
+            })
+            .transpose()?;
+        let listen_pid = env::var("LISTEN_PID")
+            .ok()
+            .as_deref()
+            .map(|s| {
+                u32::from_str(s).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "LISTEN_PID must be a valid PID")
+                })
+            })
+            .transpose()?;
 
         let protocol = ActivationProtocol::from_env();
 
-        Self {
+        Ok(Self {
             fd_count,
             fd_offset,
             fd_names,
             listen_pid,
             protocol,
-        }
+        })
     }
 
     fn empty() -> Self {
