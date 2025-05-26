@@ -3,17 +3,30 @@
 mod parse;
 mod time_span;
 
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub struct Args {
     /// The destination to proxy sockets to.
-    /// Either `HOST:PORT` or `UNIX-DOMAIN-SOCKET-PATH`.
-    pub destination: String,
+    pub destination: Destination,
     /// The maximum number of connections to allow.
     pub connections_max: u32,
     /// The time after which the process should exit if all
     /// connections are idle.
     pub exit_idle_time: Option<Duration>,
+}
+
+/// The destination to proxy connected sockets to.
+#[cfg_attr(test, derive(Clone, Debug, Eq, PartialEq))]
+pub enum Destination {
+    /// Ex: /run/nginx/socket
+    UnixSocketPath(PathBuf),
+    /// Ex: 10.0.0.1:8080
+    /// Ex: [::1]:4040
+    SocketAddr(SocketAddr),
+    /// Ex: example.com:443
+    HostnamePort { hostname: String, port: u16 },
 }
 
 impl Args {
