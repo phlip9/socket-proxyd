@@ -6,4 +6,4 @@ ci:
     cargo test -q --lib --bins
 
 watch-ci:
-    cargo watch --why --shell "just ci"
+    cargo watch --shell "just ci"
