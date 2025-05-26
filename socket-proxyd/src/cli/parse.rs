@@ -1,5 +1,8 @@
 use crate::cli::Args;
 use lexopt::prelude::*;
+use std::time::Duration;
+
+use crate::cli::time_span::parse_time_span;
 
 const HELP: &str = r#"
 socket-proxyd - Bidirectionally proxy local sockets to another (possibly remote) socket
@@ -59,24 +62,29 @@ impl Args {
         }
 
         Ok(Self {
-            destination: destination.ok_or(
-                "missing destination argument (HOST:PORT or
-    UNIX-DOMAIN-SOCKET-PATH)",
-            )?,
+            destination: destination
+                .ok_or("missing destination argument (HOST:PORT or UNIX-DOMAIN-SOCKET-PATH)")?,
             connections_max,
             exit_idle_time,
         })
     }
 }
 
-fn parse_exit_idle_time(value: &str) -> Result<u64, lexopt::Error> {
-    // TODO: implement full parsing logic
-    value.parse().map_err(|_| lexopt::Error::ParsingFailed {
-        value: "--exit-idle-time".to_owned(),
-        error: format!("invalid time format").into(),
-    })
-}
-
 fn print_help() {
     print!("{}", HELP);
+}
+
+fn parse_exit_idle_time(value: &str) -> Result<Duration, lexopt::Error> {
+    let trimmed = value.trim();
+
+    // Try parsing as a simple number (seconds)
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return Ok(Duration::from_secs(seconds));
+    }
+
+    // Parse as time span with units
+    parse_time_span(trimmed).map_err(|err| lexopt::Error::ParsingFailed {
+        value: "--exit-idle-time".to_owned(),
+        error: err.into(),
+    })
 }
