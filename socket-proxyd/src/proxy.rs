@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix;
 use std::path::Path;
 use std::path::PathBuf;
@@ -64,8 +66,24 @@ pub(crate) enum ResolvedDestination {
 impl ResolvedDestination {
     fn resolve_from(destination: Destination) -> io::Result<Self> {
         match destination {
-            Destination::UnixSocketPath(path) => todo!(),
-            Destination::UnixSocketAbstract(name) => todo!(),
+            Destination::UnixSocketPath(path) => {
+                let addr = unix::net::SocketAddr::from_pathname(&path)?;
+                Ok(Self::UnixSocketAddr(addr))
+            }
+            Destination::UnixSocketAbstract(name) => {
+                #[cfg(any(target_os = "android", target_os = "linux"))]
+                {
+                    let addr = unix::net::SocketAddr::from_abstract_name(&name)?;
+                    Ok(Self::UnixSocketAddr(addr))
+                }
+                #[cfg(not(any(target_os = "android", target_os = "linux")))]
+                {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Abstract Unix sockets are only supported on Android and Linux",
+                    ))
+                }
+            }
             Destination::SocketAddr(addr) => Ok(Self::SocketAddrs(slice::from_ref(&addr).into())),
             Destination::HostnamePort { hostname, port } => {
                 let host_port = (hostname.as_ref(), port);
