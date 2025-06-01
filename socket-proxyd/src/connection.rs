@@ -11,7 +11,7 @@ use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
 
 use crate::proxy::ResolvedDestination;
-use crate::stream::Stream;
+use crate::stream::{Readiness, Stream};
 
 const BUFFER_SIZE: usize = 256 << 10; // 256 KiB
 
@@ -41,8 +41,6 @@ pub(crate) enum ConnectionStatus {
     ServerClosed,
     Closed,
 }
-
-pub struct Readiness(usize);
 
 // --- impl Connection --- //
 
@@ -97,84 +95,6 @@ impl ProxyMethod {
         #[cfg(not(target_os = "linux"))]
         {
             ProxyMethod::Generic
-        }
-    }
-}
-
-// --- impl Readiness --- //
-
-impl Readiness {
-    const EMPTY: Self = Self(0b00);
-    const READABLE: Self = Self(0b01);
-    const WRITABLE: Self = Self(0b10);
-
-    const fn is_empty(&self) -> bool {
-        self.0 == Self::EMPTY.0
-    }
-
-    const fn is_readable(&self) -> bool {
-        self.0 & Self::READABLE.0 != 0
-    }
-
-    const fn is_writable(&self) -> bool {
-        self.0 & Self::WRITABLE.0 != 0
-    }
-
-    const fn unset_readable(&mut self) {
-        self.0 &= !Self::READABLE.0;
-    }
-
-    const fn unset_writable(&mut self) {
-        self.0 &= !Self::WRITABLE.0;
-    }
-
-    fn from_event(event: &event::Event) -> Self {
-        let mut readiness = Self::EMPTY.0;
-        if event.is_readable() || event.is_error() || event.is_read_closed() {
-            readiness |= Self::READABLE.0;
-        }
-        if event.is_writable() || event.is_error() || event.is_write_closed() {
-            readiness |= Self::WRITABLE.0;
-        }
-        Readiness(readiness)
-    }
-
-    const fn or(mut self, other: Readiness) -> Self {
-        self.0 |= other.0;
-        self
-    }
-}
-
-impl ops::BitOr for Readiness {
-    type Output = Self;
-
-    fn bitor(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-}
-
-impl ops::BitOrAssign for Readiness {
-    fn bitor_assign(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-}
-
-impl std::fmt::Debug for Readiness {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // ex: `Readable | Writable`
-        if self.is_empty() {
-            f.write_str("Empty")
-        } else {
-            if self.is_readable() {
-                f.write_str("Readable")?;
-            }
-            if self.is_writable() {
-                if self.is_readable() {
-                    f.write_str(" | ")?;
-                }
-                f.write_str("Writable")?;
-            }
-            Ok(())
         }
     }
 }
