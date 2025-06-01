@@ -13,6 +13,7 @@ use crate::proxy::ResolvedDestination;
 use crate::stream::Stream;
 
 /// A pending connection to a socket that is being established.
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Connect {
     socket: Option<Stream>,
 }
@@ -99,6 +100,32 @@ mod tests {
     use std::time::Duration;
     use tempfile::tempdir;
 
+    fn event_loop(poll: &mut mio::Poll, token: Token, connect: &mut Connect) {
+        // Poll the connect to completion
+        let mut events = mio::Events::with_capacity(1);
+        let mut connected = false;
+
+        'out: for _ in 0..100 {
+            poll.poll(&mut events, Some(Duration::from_millis(100)))
+                .unwrap();
+
+            for event in &events {
+                if event.token() == token && event.is_writable() {
+                    match connect.poll() {
+                        Poll::Ready(Ok(_stream)) => {
+                            connected = true;
+                            break 'out;
+                        }
+                        Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                        Poll::Pending => (),
+                    }
+                }
+            }
+        }
+
+        assert!(connected, "Connection should have completed");
+    }
+
     #[test]
     fn test_connect_tcp() {
         let mut poll = mio::Poll::new().unwrap();
@@ -118,26 +145,7 @@ mod tests {
         // Test that Connect::new creates a TCP connection
         let mut connect = Connect::new(registry, token, &destination).unwrap();
 
-        // Poll the connect to completion
-        let mut events = mio::Events::with_capacity(1);
-        let mut connected = false;
-
-        for _ in 0..100 {
-            match connect.poll() {
-                Poll::Ready(Ok(_stream)) => {
-                    connected = true;
-                    break;
-                }
-                Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
-                Poll::Pending => {
-                    // Wait for the socket to become ready
-                    poll.poll(&mut events, Some(Duration::from_millis(100)))
-                        .unwrap();
-                }
-            }
-        }
-
-        assert!(connected, "Connection should have completed");
+        event_loop(&mut poll, token, &mut connect);
         acceptor.join().unwrap();
     }
 
@@ -155,6 +163,9 @@ mod tests {
         let unix_addr = UnixSocketAddr::from_pathname(&socket_path).unwrap();
         let destination = ResolvedDestination::UnixSocketAddr(unix_addr.clone());
 
+        // Unix socket connect-before-bind should fail immediately
+        Connect::new(registry, token, &destination).unwrap_err();
+
         // Start listening on the Unix socket
         let listener = StdUnixListener::bind(&socket_path).unwrap();
         let acceptor = thread::spawn(move || {
@@ -165,26 +176,7 @@ mod tests {
         // Test that Connect::new creates a Unix socket connection
         let mut connect = Connect::new(registry, token, &destination).unwrap();
 
-        // Poll the connect to completion
-        let mut events = mio::Events::with_capacity(1);
-        let mut connected = false;
-
-        for _ in 0..100 {
-            match connect.poll() {
-                Poll::Ready(Ok(_stream)) => {
-                    connected = true;
-                    break;
-                }
-                Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
-                Poll::Pending => {
-                    // Wait for the socket to become ready
-                    poll.poll(&mut events, Some(Duration::from_millis(100)))
-                        .unwrap();
-                }
-            }
-        }
-
-        assert!(connected, "Unix socket connection should have completed");
+        event_loop(&mut poll, token, &mut connect);
         acceptor.join().unwrap();
     }
 }
