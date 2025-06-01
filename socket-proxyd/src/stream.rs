@@ -289,13 +289,23 @@ impl std::fmt::Debug for Readiness {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cmp::min;
+    use std::net::{Ipv6Addr, Shutdown};
     use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
     use std::thread;
     use std::time::Duration;
 
+    use log::trace;
+    use mio::unix::pipe;
+    use rand::rngs::SmallRng;
+    use rand::seq::IndexedRandom;
+    use rand::{Rng, RngCore, SeedableRng};
+
+    use super::*;
+    use crate::logger;
+
     fn poll_fn<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-        for _ in 0..10 {
+        for _ in 0..100 {
             match f() {
                 Ok(res) => return Ok(res),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -305,36 +315,73 @@ mod tests {
                 Err(e) => return Err(e),
             }
         }
-        panic!("poll_fn: operation did not complete within 10 attempts");
+        panic!("poll_fn: operation did not complete in time");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn test_stream_slice() {
-        use std::net::Shutdown;
-
-        use mio::unix::pipe;
+        logger::init_for_test();
 
         // Create a TCP listener and connect to it
-        let mut listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let mut listener = StdTcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-
-        let data = b"hello world";
 
         // Client task
         let client_handle = thread::spawn(move || {
             let mut stream = StdTcpStream::connect(addr).unwrap();
 
-            // Write some test data
-            stream.write_all(data).unwrap();
-            stream.shutdown(Shutdown::Write).unwrap();
+            let mut rng = SmallRng::seed_from_u64(202506011309);
+            let mut buf = vec![0u8; 1 << 20];
+            rng.fill_bytes(&mut buf);
 
-            // Read back the echoed data
-            let mut buf = [0u8; 11];
-            stream.read_exact(&mut buf).unwrap();
-            assert_eq!(&buf, b"hello world");
+            thread::scope(|s| {
+                const WRITE_SIZES: &[usize] = &[1, 256, 1 << 10];
 
-            stream.shutdown(Shutdown::Both).unwrap();
+                let writer = s.spawn(|| {
+                    // Write some test data
+                    let mut pos = 0;
+                    let mut write_stream = stream.try_clone().unwrap();
+                    let mut rng = rng.clone();
+                    loop {
+                        if pos >= buf.len() {
+                            break;
+                        }
+                        let size = WRITE_SIZES.choose(&mut rng).unwrap();
+                        let to_write = &buf[pos..min(pos + *size, buf.len())];
+                        trace!(
+                            "client: write_all: {pos}/{}, to_write: {}",
+                            buf.len(),
+                            to_write.len(),
+                        );
+                        write_stream.write_all(to_write).unwrap();
+                        pos += to_write.len();
+
+                        if rng.random_bool(0.1) {
+                            thread::yield_now();
+                        }
+                    }
+                    write_stream.shutdown(Shutdown::Write).unwrap();
+                    drop(write_stream);
+
+                    trace!("client: write: done");
+                });
+
+                // Read back the echoed data
+                let mut read_buf = Vec::with_capacity(1 << 20);
+                let mut read_stream = stream.try_clone().unwrap();
+                read_stream.read_to_end(&mut read_buf).unwrap();
+                assert_eq!(buf, read_buf);
+                drop(read_stream);
+
+                trace!("client: read: done");
+
+                writer.join().unwrap();
+            });
+
+            drop(stream);
+
+            buf.len()
         });
 
         // Accept connection from client
@@ -350,26 +397,34 @@ mod tests {
         let mut total_read_len = 0;
         let mut total_write_len = 0;
 
+        let mut rng = SmallRng::seed_from_u64(202506011309);
         loop {
             if let Some(tx) = &mut maybe_tx {
                 let read_len = poll_fn(|| server.read_into_pipe(tx, 4 << 10)).unwrap();
-                total_read_len += dbg!(read_len);
+                trace!("server: read_into_pipe: {read_len}");
+                total_read_len += read_len;
                 if read_len == 0 {
                     maybe_tx = None;
                 }
             }
 
-            let write_len = poll_fn(|| dbg!(server.write_from_pipe(&mut rx, 4 << 10))).unwrap();
-            total_write_len += dbg!(write_len);
+            if rng.random_bool(0.1) {
+                thread::yield_now();
+            }
+
+            let write_len = poll_fn(|| server.write_from_pipe(&mut rx, 4 << 10)).unwrap();
+            trace!("server: write_into_pipe: {write_len}");
+            total_write_len += write_len;
             if write_len == 0 {
                 drop(rx);
+                drop(server);
                 break;
             }
         }
 
-        assert_eq!(data.len(), total_read_len);
-        assert_eq!(data.len(), total_write_len);
+        let client_len = client_handle.join().unwrap();
 
-        client_handle.join().unwrap();
+        assert_eq!(client_len, total_read_len);
+        assert_eq!(client_len, total_write_len);
     }
 }

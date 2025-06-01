@@ -1,6 +1,7 @@
 #![allow(dead_code, unused)] // TODO(phlip9): remove
 
 mod cli;
+mod logger;
 
 #[cfg(unix)]
 mod connect;
@@ -20,14 +21,7 @@ use std::io;
 fn main() -> io::Result<()> {
     // Parse CLI arguments.
     let args = Args::from_env();
-
-    // Build the stderr logger.
-    env_logger::Builder::new()
-        .parse_default_env()
-        .format_file(false)
-        .format_target(false)
-        .format_timestamp(None)
-        .init();
+    logger::init();
 
     // Get the listener file descriptors from the env.
     let _listen_fds = ListenFds::from_env()?;

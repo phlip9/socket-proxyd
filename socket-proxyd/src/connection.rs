@@ -473,18 +473,14 @@ mod test {
     use std::time::Duration;
 
     use crate::connect::Connect;
+    use crate::logger;
     use crate::stream::Stream;
 
     use super::*;
 
     #[test]
     fn test_connection_echo() {
-        // Build the stderr logger.
-        env_logger::Builder::new()
-            .parse_default_env()
-            .format_file(false)
-            .format_target(false)
-            .init();
+        logger::init_for_test();
 
         let method = ProxyMethod::Generic;
         let mut poll = mio::Poll::new().unwrap();

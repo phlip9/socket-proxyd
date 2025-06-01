@@ -16,4 +16,5 @@ slab = "0.4"
 socket2 = { version = "0.5", features = ["all"] }
 
 [dev-dependencies]
+rand = { version = "0.9", default-features = false, features = ["small_rng"] }
 tempfile = "3"
