@@ -1,6 +1,14 @@
+#![allow(dead_code, unused)] // TODO(phlip9): remove
+
 mod cli;
 
+#[cfg(unix)]
+mod connection;
+#[cfg(unix)]
+mod proxy;
+
 use crate::cli::Args;
+use crate::proxy::ProxyServer;
 use listen_fds::ListenFds;
 use log::info;
 use std::io;
@@ -36,7 +44,11 @@ fn main() -> io::Result<()> {
     info!("Max connections: {}", args.connections_max);
     info!("Exit idle time: {:?}", args.exit_idle_time);
 
-    // TODO: impl
+    // TODO(phlip9): impl
+    // // Create and run the proxy server
+    // let mut server = ProxyServer::new(args)?;
+    // server.init_listeners(listen_fds)?;
+    // server.run()
 
     Ok(())
 }

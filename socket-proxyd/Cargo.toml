@@ -8,7 +8,9 @@ license = { workspace = true }
 [dependencies]
 env_logger = { version = "0.11", default-features = false }
 lexopt = "0.3"
+libc = "0.2"
 listen-fds = { path = "../listen-fds" }
 log = { version = "0.4", features = ["release_max_level_info"] }
 mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
-socket2 = "0.5"
+slab = "0.4"
+socket2 = { version = "0.5", features = ["all"] }

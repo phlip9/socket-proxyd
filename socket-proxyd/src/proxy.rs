@@ -1,0 +1,75 @@
+//! High-performance socket proxy implementation with zero-copy forwarding on Linux.
+
+use crate::cli::{Args, Destination};
+use crate::connection::{Connect, Connection};
+use listen_fds::{ListenFd, ListenFds};
+use log::{debug, error, info, warn};
+use mio::event::Event;
+use mio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use mio::{Events, Interest, Poll, Registry, Token};
+use slab::Slab;
+use socket2::{Domain, Protocol, Socket, Type};
+use std::collections::HashMap;
+use std::io::{self, ErrorKind};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
+use std::path::PathBuf;
+use std::slice;
+use std::time::{Duration, Instant};
+
+const MAX_LISTENERS: usize = 64;
+const MAX_PENDING_CONNECTIONS: usize = 256;
+
+/// Main proxy server that handles socket activation and connection management.
+pub struct ProxyServer {
+    poll: Poll,
+    events: Events,
+    /// Listener sockets awaiting client connections to accept.
+    listeners: Vec<Listener>,
+    /// Newly accepted client connections that are waiting for a server
+    /// connection.
+    pending_connections: Slab<Connect>,
+    /// Connected client<->server proxy connections
+    connections: Slab<Connection>,
+    /// Connected client socket `Token`s -> `connections`
+    client_socket: Slab<usize>,
+    /// Connected server socket `Token`s -> `connections`
+    server_socket: Slab<usize>,
+    config: ProxyConfig,
+    idle_timer: Option<Instant>,
+    next_token: usize,
+}
+
+struct ProxyConfig {
+    destination: ResolvedDestination,
+    connections_max: u32,
+    exit_idle_time: Option<Duration>,
+}
+
+pub(crate) enum Listener {
+    Tcp(TcpListener),
+    Unix(UnixListener),
+}
+
+/// A socket proxy [`Destination`] but with fully resolved [`SocketAddr`]s.
+pub(crate) enum ResolvedDestination {
+    UnixSocketPath(PathBuf),
+    SocketAddrs(Box<[SocketAddr]>),
+}
+
+// --- impl ResolvedDestination --- //
+
+impl ResolvedDestination {
+    fn resolve_from(destination: Destination) -> io::Result<Self> {
+        match destination {
+            Destination::UnixSocketPath(path) => path.canonicalize().map(Self::UnixSocketPath),
+            Destination::SocketAddr(addr) => Ok(Self::SocketAddrs(slice::from_ref(&addr).into())),
+            Destination::HostnamePort { hostname, port } => {
+                let host_port = (hostname, port);
+                let addrs = host_port.to_socket_addrs()?.collect();
+                Ok(Self::SocketAddrs(addrs))
+            }
+        }
+    }
+}
