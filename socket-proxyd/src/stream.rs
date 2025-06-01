@@ -1,5 +1,7 @@
 use std::io::{self, Read, Write};
+use std::mem::MaybeUninit;
 use std::net::{SocketAddr, TcpStream as StdTcpStream};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::task::Poll;
@@ -7,8 +9,10 @@ use std::task::Poll;
 use mio::event::{self, Source as _};
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
+use socket2::{SockRef, Socket};
 
 /// A non-blocking [`mio`] [`TcpStream`] or [`UnixStream`].
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Stream {
     Tcp(TcpStream),
     Unix(UnixStream),
@@ -55,6 +59,31 @@ impl Stream {
         match self {
             Stream::Tcp(stream) => stream.take_error(),
             Stream::Unix(stream) => stream.take_error(),
+        }
+    }
+
+    fn as_sockref(&self) -> SockRef {
+        SockRef::from(self)
+    }
+
+    pub fn read_into_vec_capacity<'buf>(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+        let fd = self.as_raw_fd();
+        let mut sock = self.as_sockref();
+        let buf_len = buf.len();
+        let read_len = sock.recv(buf.spare_capacity_mut())?;
+        // SAFETY: `recv` guarantees that `read_len` bytes were read into `buf`.
+        unsafe {
+            buf.set_len(buf_len + read_len);
+        }
+        Ok(read_len)
+    }
+}
+
+impl AsFd for Stream {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Stream::Tcp(stream) => stream.as_fd(),
+            Stream::Unix(stream) => stream.as_fd(),
         }
     }
 }
