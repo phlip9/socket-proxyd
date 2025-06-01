@@ -1,6 +1,9 @@
 use crate::cli::{Args, Destination};
 use lexopt::prelude::*;
+use std::ffi::OsStr;
 use std::net::SocketAddr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -58,8 +61,7 @@ impl Args {
                     exit_idle_time = Some(parse_exit_idle_time(&value)?);
                 }
                 Value(val) if destination.is_none() => {
-                    let dest_str = val.string()?;
-                    destination = Some(parse_destination(&dest_str)?);
+                    destination = Some(Destination::parse(&val)?);
                 }
                 _ => return Err(arg.unexpected()),
             }
@@ -78,40 +80,43 @@ fn print_help() {
     print!("{}", HELP);
 }
 
-pub(crate) fn parse_destination(value: &str) -> Result<Destination, lexopt::Error> {
-    // Check for abstract Unix socket (starts with @)
-    if let Some(abstract_name) = value.strip_prefix('@') {
-        return Ok(Destination::UnixSocketAbstract(abstract_name.to_owned()));
-    }
+impl Destination {
+    fn parse(value: &OsStr) -> Result<Self, lexopt::Error> {
+        let value_bytes = value.as_bytes();
 
-    // If it contains a colon, it must be a network address (SocketAddr or HostnamePort)
-    if let Some(colon_pos) = value.rfind(':') {
-        // Try parsing as a socket address first (IPv4:PORT or IPv6:PORT)
-        if let Ok(socket_addr) = SocketAddr::from_str(value) {
-            return Ok(Destination::SocketAddr(socket_addr));
+        // Check for abstract Unix socket (starts with @)
+        if let Some(name) = value_bytes.strip_prefix(b"@") {
+            return Ok(Destination::UnixSocketAbstract(name.into()));
         }
 
-        // Try parsing as hostname:port
-        let hostname = &value[..colon_pos];
-        let port_str = &value[colon_pos + 1..];
+        // If it contains a colon, it must be a network address (SocketAddr or HostnamePort)
+        if value_bytes.contains(&b':') {
+            let value_str = value.to_str().ok_or_else(|| lexopt::Error::ParsingFailed {
+                value: "destination".to_owned(),
+                error: "network address destination must be valid UTF-8".into(),
+            })?;
 
-        // Try to parse the port
-        if let Ok(port) = u16::from_str(port_str) {
+            // Try parsing as a socket address first (IPv4:PORT or IPv6:PORT)
+            if let Ok(socket_addr) = SocketAddr::from_str(value_str) {
+                return Ok(Destination::SocketAddr(socket_addr));
+            }
+
+            // Try to parse the port
+            let (hostname, port_str) = value_str.rsplit_once(':').unwrap();
+            let port = u16::from_str(port_str).map_err(|_| lexopt::Error::ParsingFailed {
+                value: "destination".to_owned(),
+                error: "invalid network address port".into(),
+            })?;
+
             return Ok(Destination::HostnamePort {
-                hostname: hostname.to_string(),
+                hostname: hostname.into(),
                 port,
             });
         }
 
-        // Error if it contains a colon but we can't parse it as a network address
-        return Err(lexopt::Error::ParsingFailed {
-            value: "destination".to_owned(),
-            error: "invalid network address format".into(),
-        });
+        // No colon means it's a Unix socket path
+        Ok(Destination::UnixSocketPath(Path::new(value).into()))
     }
-
-    // No colon means it's a Unix socket path
-    Ok(Destination::UnixSocketPath(PathBuf::from(value)))
 }
 
 fn parse_exit_idle_time(value: &str) -> Result<Duration, lexopt::Error> {
@@ -133,25 +138,30 @@ fn parse_exit_idle_time(value: &str) -> Result<Duration, lexopt::Error> {
 mod tests {
     use super::*;
 
+    #[cfg(test)]
+    fn parse_destination_str(value: &str) -> Result<Destination, lexopt::Error> {
+        Destination::parse(OsStr::new(value))
+    }
+
     #[test]
     fn test_parse_destination_socket_addr() {
         // IPv4 addresses
         assert_eq!(
-            parse_destination("127.0.0.1:8080").unwrap(),
+            parse_destination_str("127.0.0.1:8080").unwrap(),
             Destination::SocketAddr("127.0.0.1:8080".parse().unwrap())
         );
         assert_eq!(
-            parse_destination("10.0.0.1:443").unwrap(),
+            parse_destination_str("10.0.0.1:443").unwrap(),
             Destination::SocketAddr("10.0.0.1:443".parse().unwrap())
         );
 
         // IPv6 addresses
         assert_eq!(
-            parse_destination("[::1]:4040").unwrap(),
+            parse_destination_str("[::1]:4040").unwrap(),
             Destination::SocketAddr("[::1]:4040".parse().unwrap())
         );
         assert_eq!(
-            parse_destination("[2001:db8::1]:80").unwrap(),
+            parse_destination_str("[2001:db8::1]:80").unwrap(),
             Destination::SocketAddr("[2001:db8::1]:80".parse().unwrap())
         );
     }
@@ -159,23 +169,23 @@ mod tests {
     #[test]
     fn test_parse_destination_hostname_port() {
         assert_eq!(
-            parse_destination("example.com:443").unwrap(),
+            parse_destination_str("example.com:443").unwrap(),
             Destination::HostnamePort {
-                hostname: "example.com".to_string(),
+                hostname: "example.com".into(),
                 port: 443
             }
         );
         assert_eq!(
-            parse_destination("localhost:8080").unwrap(),
+            parse_destination_str("localhost:8080").unwrap(),
             Destination::HostnamePort {
-                hostname: "localhost".to_string(),
+                hostname: "localhost".into(),
                 port: 8080
             }
         );
         assert_eq!(
-            parse_destination("my-service.local:3000").unwrap(),
+            parse_destination_str("my-service.local:3000").unwrap(),
             Destination::HostnamePort {
-                hostname: "my-service.local".to_string(),
+                hostname: "my-service.local".into(),
                 port: 3000
             }
         );
@@ -184,47 +194,47 @@ mod tests {
     #[test]
     fn test_parse_destination_unix_socket() {
         assert_eq!(
-            parse_destination("/run/nginx/socket").unwrap(),
-            Destination::UnixSocketPath(PathBuf::from("/run/nginx/socket"))
+            parse_destination_str("/run/nginx/socket").unwrap(),
+            Destination::UnixSocketPath(Path::new("/run/nginx/socket").into())
         );
         assert_eq!(
-            parse_destination("/tmp/my.sock").unwrap(),
-            Destination::UnixSocketPath(PathBuf::from("/tmp/my.sock"))
+            parse_destination_str("/tmp/my.sock").unwrap(),
+            Destination::UnixSocketPath(Path::new("/tmp/my.sock").into())
         );
         assert_eq!(
-            parse_destination("./relative/path.socket").unwrap(),
-            Destination::UnixSocketPath(PathBuf::from("./relative/path.socket"))
+            parse_destination_str("./relative/path.socket").unwrap(),
+            Destination::UnixSocketPath(Path::new("./relative/path.socket").into())
         );
     }
 
     #[test]
     fn test_parse_destination_abstract_unix_socket() {
         assert_eq!(
-            parse_destination("@abstract_socket").unwrap(),
-            Destination::UnixSocketAbstract("abstract_socket".into())
+            parse_destination_str("@abstract_socket").unwrap(),
+            Destination::UnixSocketAbstract(b"abstract_socket"[..].into())
         );
         assert_eq!(
-            parse_destination("@my_service").unwrap(),
-            Destination::UnixSocketAbstract("my_service".into())
+            parse_destination_str("@my_service").unwrap(),
+            Destination::UnixSocketAbstract(b"my_service"[..].into())
         );
         assert_eq!(
-            parse_destination("@").unwrap(),
-            Destination::UnixSocketAbstract("".into())
+            parse_destination_str("@").unwrap(),
+            Destination::UnixSocketAbstract(b""[..].into())
         );
     }
 
     #[test]
     fn test_parse_destination_invalid_network_addresses() {
         // String with colon but invalid port should be an error
-        assert!(parse_destination("path:with:colons:invalid_port").is_err());
+        assert!(parse_destination_str("path:with:colons:invalid_port").is_err());
 
         // Port number too large should be an error
-        assert!(parse_destination("example.com:99999").is_err());
+        assert!(parse_destination_str("example.com:99999").is_err());
 
         // Invalid IPv6 format should be an error
-        assert!(parse_destination("[invalid:ipv6").is_err());
+        assert!(parse_destination_str("[invalid:ipv6").is_err());
 
         // Hostname with invalid port should be an error
-        assert!(parse_destination("hostname:not_a_port").is_err());
+        assert!(parse_destination_str("hostname:not_a_port").is_err());
     }
 }

@@ -3,8 +3,9 @@
 mod parse;
 mod time_span;
 
+use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Args {
@@ -21,14 +22,14 @@ pub struct Args {
 #[cfg_attr(test, derive(Clone, Debug, Eq, PartialEq))]
 pub enum Destination {
     /// Ex: /run/nginx/socket
-    UnixSocketPath(PathBuf),
+    UnixSocketPath(Box<Path>),
     /// Ex: @nginx.socket
-    UnixSocketAbstract(String),
+    UnixSocketAbstract(Box<[u8]>),
     /// Ex: 10.0.0.1:8080
     /// Ex: [::1]:4040
     SocketAddr(SocketAddr),
     /// Ex: example.com:443
-    HostnamePort { hostname: String, port: u16 },
+    HostnamePort { hostname: Box<str>, port: u16 },
 }
 
 impl Args {

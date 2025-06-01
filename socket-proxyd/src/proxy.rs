@@ -68,7 +68,7 @@ impl ResolvedDestination {
             Destination::UnixSocketAbstract(name) => todo!(),
             Destination::SocketAddr(addr) => Ok(Self::SocketAddrs(slice::from_ref(&addr).into())),
             Destination::HostnamePort { hostname, port } => {
-                let host_port = (hostname, port);
+                let host_port = (hostname.as_ref(), port);
                 let addrs = host_port.to_socket_addrs()?.collect();
                 Ok(Self::SocketAddrs(addrs))
             }

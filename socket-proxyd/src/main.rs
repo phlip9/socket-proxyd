@@ -32,6 +32,7 @@ fn main() -> io::Result<()> {
 
     match &args.destination {
         cli::Destination::UnixSocketAbstract(name) => {
+            let name = String::from_utf8_lossy(name);
             info!("Destination: Abstract Unix socket {name}");
         }
         cli::Destination::UnixSocketPath(path) => {
