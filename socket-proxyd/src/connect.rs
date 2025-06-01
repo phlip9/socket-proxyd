@@ -13,14 +13,8 @@ use crate::proxy::ResolvedDestination;
 use crate::stream::Stream;
 
 /// A pending connection to a socket that is being established.
-struct Connect {
+pub(crate) struct Connect {
     socket: Option<Stream>,
-}
-
-/// A client connection with a server connection being established.
-pub(crate) struct ServerConnect {
-    client: Stream,
-    server_connect: Connect,
 }
 
 // --- impl Connect --- //

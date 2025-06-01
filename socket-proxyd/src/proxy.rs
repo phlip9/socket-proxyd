@@ -1,8 +1,9 @@
 //! High-performance socket proxy implementation with zero-copy forwarding on Linux.
 
 use crate::cli::{Args, Destination};
-use crate::connect::ServerConnect;
+use crate::connect::Connect;
 use crate::connection::Connection;
+use crate::stream::Stream;
 
 use listen_fds::{ListenFd, ListenFds};
 use log::{debug, error, info, warn};
@@ -55,6 +56,12 @@ struct ProxyConfig {
 pub(crate) enum Listener {
     Tcp(TcpListener),
     Unix(UnixListener),
+}
+
+/// A client connection with a server connection being established.
+pub(crate) struct ServerConnect {
+    client: Stream,
+    server_connect: Connect,
 }
 
 /// A socket proxy [`Destination`] but with fully resolved [`SocketAddr`]s.
