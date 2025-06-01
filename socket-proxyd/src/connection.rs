@@ -40,6 +40,8 @@ pub(crate) enum ConnectionStatus {
     Closed,
 }
 
+pub struct Readiness(usize);
+
 // --- impl Connection --- //
 
 impl Connection {
@@ -61,11 +63,15 @@ impl Connection {
     /// * `Poll::Ready(Ok(()))` if the connection is fully closed.
     /// * `Poll::Ready(Err(e))` if an error occurred.
     /// * `Poll::Pending` if the connection is still active and data is being forwarded.
-    pub(crate) fn poll(&mut self, client_ready: bool, server_ready: bool) -> Poll<io::Result<()>> {
+    pub(crate) fn poll(
+        &mut self,
+        client_rdy: Readiness,
+        server_rdy: Readiness,
+    ) -> Poll<io::Result<()>> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Splice(conn) => conn.poll(client_ready, server_ready),
-            Self::Generic(conn) => conn.poll(client_ready, server_ready),
+            Self::Splice(conn) => conn.poll(client_rdy, server_rdy),
+            Self::Generic(conn) => conn.poll(client_rdy, server_rdy),
         }
     }
 }
@@ -82,6 +88,34 @@ impl ProxyMethod {
         {
             ProxyMethod::Generic
         }
+    }
+}
+
+// --- impl Readiness --- //
+
+impl Readiness {
+    const EMPTY: usize = 0b00;
+    const READABLE: usize = 0b01;
+    const WRITABLE: usize = 0b10;
+
+    fn is_empty(&self) -> bool {
+        self.0 == Self::EMPTY
+    }
+
+    fn is_readable(&self) -> bool {
+        self.0 & Self::READABLE != 0
+    }
+
+    fn is_writable(&self) -> bool {
+        self.0 & Self::WRITABLE != 0
+    }
+
+    fn unset_readable(&mut self) {
+        self.0 &= !Self::READABLE;
+    }
+
+    fn unset_writable(&mut self) {
+        self.0 &= !Self::WRITABLE;
     }
 }
 
@@ -124,12 +158,14 @@ pub(crate) mod splice {
         }
 
         /// Poll forwarding data between client and server.
-        pub fn poll(&mut self, client_ready: bool, server_ready: bool) -> Poll<io::Result<()>> {
-            todo!()
-        }
-
-        fn is_idle(&self) -> bool {
-            self.c2s.buffer_size == 0 && self.s2c.buffer_size == 0
+        pub fn poll(
+            &mut self,
+            client_rdy: Readiness,
+            server_rdy: Readiness,
+        ) -> Poll<io::Result<()>> {
+            // TODO: Implement splice-based forwarding
+            // For now, this is a placeholder that will be implemented later
+            Poll::Pending
         }
     }
 
@@ -148,8 +184,12 @@ pub(crate) mod splice {
             })
         }
 
-        fn is_idle(&self) -> bool {
+        fn is_empty(&self) -> bool {
             self.buffer_size == 0
+        }
+
+        fn has_space(&self) -> bool {
+            self.buffer_size < self.buffer_max_size
         }
     }
 
@@ -177,12 +217,13 @@ pub(crate) mod splice {
 
 /// Generic socket proxying implementation using `read`/`write`.
 pub(crate) mod generic {
+    use std::net::Shutdown;
+
     use super::*;
 
     pub struct Connection {
         client: Stream,
         server: Stream,
-        status: ConnectionStatus,
         c2s: State,
         s2c: State,
     }
@@ -190,6 +231,8 @@ pub(crate) mod generic {
     struct State {
         buf: Vec<u8>,
         pos: usize,
+        read_closed: bool,
+        write_closed: bool,
     }
 
     // --- impl generic::Connection --- //
@@ -199,20 +242,96 @@ pub(crate) mod generic {
             Self {
                 client,
                 server,
-                status: ConnectionStatus::Connected,
                 c2s: State::new(),
                 s2c: State::new(),
             }
         }
 
         /// Poll forwarding data between client and server.
-        pub fn poll(&mut self, client_ready: bool, server_ready: bool) -> Poll<io::Result<()>> {
-            todo!()
+        pub fn poll(
+            &mut self,
+            mut client_rdy: Readiness,
+            mut server_rdy: Readiness,
+        ) -> Poll<io::Result<()>> {
+            loop {
+                // client -> server
+                match Self::poll_direction(
+                    &mut self.client,
+                    &mut self.server,
+                    &mut self.c2s,
+                    &mut client_rdy,
+                    &mut server_rdy,
+                ) {
+                    Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => {}
+                }
+
+                // server -> client
+                match Self::poll_direction(
+                    &mut self.server,
+                    &mut self.client,
+                    &mut self.s2c,
+                    &mut server_rdy,
+                    &mut client_rdy,
+                ) {
+                    Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => {}
+                }
+
+                // No more work to do
+                if client_rdy.is_empty() && server_rdy.is_empty() {
+                    return Poll::Pending;
+                }
+            }
         }
 
-        /// Check if the connection is idle (no buffered data).
-        fn is_idle(&self) -> bool {
-            self.c2s.is_empty() && self.s2c.is_empty()
+        /// Poll forwarding data in one direction.
+        fn poll_direction(
+            src: &mut Stream,
+            dst: &mut Stream,
+            state: &mut State,
+            src_rdy: &mut Readiness,
+            dst_rdy: &mut Readiness,
+        ) -> Poll<io::Result<()>> {
+            if state.write_closed {
+                src_rdy.unset_readable();
+                dst_rdy.unset_writable();
+                return Poll::Ready(Ok(()));
+            }
+
+            if src_rdy.is_readable() {
+                match state.poll_read(src) {
+                    Poll::Ready(Ok(n)) => {
+                        if n == 0 {
+                            // EOF reached, mark as read closed
+                            state.read_closed = true;
+                            src_rdy.unset_readable();
+                        }
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => src_rdy.unset_readable(),
+                }
+            }
+
+            if dst_rdy.is_writable() {
+                match state.poll_write(dst) {
+                    Poll::Ready(Ok(n)) => {
+                        if n == 0 {
+                            // Write closed
+                            state.write_closed = true;
+                            src_rdy.unset_readable();
+                            dst_rdy.unset_writable();
+                            return Poll::Ready(Ok(()));
+                        }
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => dst_rdy.unset_writable(),
+                }
+            }
+
+            Poll::Pending
         }
     }
 
@@ -223,11 +342,59 @@ pub(crate) mod generic {
             Self {
                 buf: Vec::with_capacity(BUFFER_SIZE),
                 pos: 0,
+                read_closed: false,
+                write_closed: false,
             }
         }
 
         fn is_empty(&self) -> bool {
             self.pos >= self.buf.len()
+        }
+
+        fn has_space(&self) -> bool {
+            self.buf.len() < self.buf.capacity()
+        }
+
+        fn poll_read(&mut self, stream: &mut Stream) -> Poll<io::Result<usize>> {
+            if !self.has_space() {
+                return Poll::Pending;
+            }
+            if self.read_closed {
+                return Poll::Ready(Ok(0));
+            }
+
+            match stream.read_into_vec_capacity(&mut self.buf) {
+                Ok(0) => Poll::Ready(Ok(0)), // EOF
+                Ok(n) => Poll::Ready(Ok(n)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+                Err(e) => Poll::Ready(Err(e)),
+            }
+        }
+
+        fn poll_write(&mut self, stream: &mut Stream) -> Poll<io::Result<usize>> {
+            if self.is_empty() {
+                // The read side closed and we've finished flushing the buffer;
+                // time to shut down the write side.
+                if self.read_closed {
+                    stream.shutdown(Shutdown::Write)?;
+                }
+                return Poll::Pending;
+            }
+
+            match stream.write(&self.buf[self.pos..]) {
+                Ok(0) => Poll::Ready(Ok(0)), // EOF
+                Ok(n) => {
+                    self.pos += n;
+                    // Reset buffer if we've written everything
+                    if self.pos >= self.buf.len() {
+                        self.buf.clear();
+                        self.pos = 0;
+                    }
+                    Poll::Ready(Ok(n))
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+                Err(e) => Poll::Ready(Err(e)),
+            }
         }
     }
 }

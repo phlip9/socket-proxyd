@@ -66,7 +66,7 @@ impl Stream {
         SockRef::from(self)
     }
 
-    pub fn read_into_vec_capacity<'buf>(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+    pub fn read_into_vec_capacity(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
         let fd = self.as_raw_fd();
         let mut sock = self.as_sockref();
         let buf_len = buf.len();
