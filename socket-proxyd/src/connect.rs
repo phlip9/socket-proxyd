@@ -71,7 +71,7 @@ impl Connect {
     }
 
     /// Poll the pending connect to completion.
-    fn poll(&mut self) -> Poll<io::Result<Stream>> {
+    pub(crate) fn poll(&mut self) -> Poll<io::Result<Stream>> {
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => panic!("polled `Connect` that has already completed"),

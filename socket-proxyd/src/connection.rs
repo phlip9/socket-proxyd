@@ -4,6 +4,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::task::Poll;
 
+use log::trace;
 use mio::event::{self, Source as _};
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
@@ -56,6 +57,14 @@ impl Connection {
         }
     }
 
+    pub(crate) fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Splice(conn) => conn.streams_mut(),
+            Self::Generic(conn) => conn.streams_mut(),
+        }
+    }
+
     /// Poll forwarding data on this `Connection`
     ///
     /// ### Returns
@@ -94,28 +103,63 @@ impl ProxyMethod {
 // --- impl Readiness --- //
 
 impl Readiness {
-    const EMPTY: usize = 0b00;
-    const READABLE: usize = 0b01;
-    const WRITABLE: usize = 0b10;
+    const EMPTY: Self = Self(0b00);
+    const READABLE: Self = Self(0b01);
+    const WRITABLE: Self = Self(0b10);
 
     fn is_empty(&self) -> bool {
-        self.0 == Self::EMPTY
+        self.0 == Self::EMPTY.0
     }
 
     fn is_readable(&self) -> bool {
-        self.0 & Self::READABLE != 0
+        self.0 & Self::READABLE.0 != 0
     }
 
     fn is_writable(&self) -> bool {
-        self.0 & Self::WRITABLE != 0
+        self.0 & Self::WRITABLE.0 != 0
     }
 
     fn unset_readable(&mut self) {
-        self.0 &= !Self::READABLE;
+        self.0 &= !Self::READABLE.0;
     }
 
     fn unset_writable(&mut self) {
-        self.0 &= !Self::WRITABLE;
+        self.0 &= !Self::WRITABLE.0;
+    }
+
+    fn from_event(event: &event::Event) -> Self {
+        let mut readiness = Self::EMPTY.0;
+        if event.is_readable() {
+            readiness |= Self::READABLE.0;
+        }
+        if event.is_writable() {
+            readiness |= Self::WRITABLE.0;
+        }
+        Readiness(readiness)
+    }
+
+    fn or(mut self, other: Readiness) -> Self {
+        self.0 |= other.0;
+        self
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Readiness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // ex: `Readable | Writable`
+        if self.is_empty() {
+            f.write_str("Empty")
+        } else {
+            let mut parts = Vec::new();
+            if self.is_readable() {
+                parts.push("Readable");
+            }
+            if self.is_writable() {
+                parts.push("Writable");
+            }
+            write!(f, "{}", parts.join(" | "))
+        }
     }
 }
 
@@ -155,6 +199,10 @@ pub(crate) mod splice {
                 c2s: State::new()?,
                 s2c: State::new()?,
             })
+        }
+
+        pub fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
+            (&mut self.client, &mut self.server)
         }
 
         /// Poll forwarding data between client and server.
@@ -247,6 +295,10 @@ pub(crate) mod generic {
             }
         }
 
+        pub fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
+            (&mut self.client, &mut self.server)
+        }
+
         /// Poll forwarding data between client and server.
         pub fn poll(
             &mut self,
@@ -255,6 +307,7 @@ pub(crate) mod generic {
         ) -> Poll<io::Result<()>> {
             loop {
                 // client -> server
+                trace!("client -> server");
                 match Self::poll_direction(
                     &mut self.client,
                     &mut self.server,
@@ -262,12 +315,13 @@ pub(crate) mod generic {
                     &mut client_rdy,
                     &mut server_rdy,
                 ) {
-                    Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Ok(())) => {}
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {}
                 }
 
                 // server -> client
+                trace!("server -> client");
                 match Self::poll_direction(
                     &mut self.server,
                     &mut self.client,
@@ -275,9 +329,14 @@ pub(crate) mod generic {
                     &mut server_rdy,
                     &mut client_rdy,
                 ) {
-                    Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Ok(())) => {}
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {}
+                }
+
+                if self.s2c.write_closed && self.c2s.write_closed {
+                    trace!("closed");
+                    return Poll::Ready(Ok(()));
                 }
 
                 // No more work to do
@@ -295,6 +354,10 @@ pub(crate) mod generic {
             src_rdy: &mut Readiness,
             dst_rdy: &mut Readiness,
         ) -> Poll<io::Result<()>> {
+            if state.read_closed {
+                src_rdy.unset_readable();
+            }
+
             if state.write_closed {
                 src_rdy.unset_readable();
                 dst_rdy.unset_writable();
@@ -305,8 +368,6 @@ pub(crate) mod generic {
                 match state.poll_read(src) {
                     Poll::Ready(Ok(n)) => {
                         if n == 0 {
-                            // EOF reached, mark as read closed
-                            state.read_closed = true;
                             src_rdy.unset_readable();
                         }
                     }
@@ -320,7 +381,6 @@ pub(crate) mod generic {
                     Poll::Ready(Ok(n)) => {
                         if n == 0 {
                             // Write closed
-                            state.write_closed = true;
                             src_rdy.unset_readable();
                             dst_rdy.unset_writable();
                             return Poll::Ready(Ok(()));
@@ -364,7 +424,10 @@ pub(crate) mod generic {
             }
 
             match stream.read_into_vec_capacity(&mut self.buf) {
-                Ok(0) => Poll::Ready(Ok(0)), // EOF
+                Ok(0) => {
+                    self.read_closed = true;
+                    Poll::Ready(Ok(0))
+                }
                 Ok(n) => Poll::Ready(Ok(n)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
                 Err(e) => Poll::Ready(Err(e)),
@@ -375,26 +438,188 @@ pub(crate) mod generic {
             if self.is_empty() {
                 // The read side closed and we've finished flushing the buffer;
                 // time to shut down the write side.
-                if self.read_closed {
+                if self.read_closed && !self.write_closed {
+                    trace!("write: half-close");
+                    // TODO(phlip9): remove
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                     stream.shutdown(Shutdown::Write)?;
                 }
                 return Poll::Pending;
             }
 
             match stream.write(&self.buf[self.pos..]) {
-                Ok(0) => Poll::Ready(Ok(0)), // EOF
+                Ok(0) => {
+                    trace!("write: EOF");
+                    self.write_closed = true;
+                    Poll::Ready(Ok(0)) // EOF
+                }
                 Ok(n) => {
+                    trace!("write: {n} B, {:?}", &self.buf[self.pos..]);
                     self.pos += n;
                     // Reset buffer if we've written everything
                     if self.pos >= self.buf.len() {
+                        trace!("write: buffer reset");
                         self.buf.clear();
                         self.pos = 0;
                     }
                     Poll::Ready(Ok(n))
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    trace!("write: WouldBlock");
+                    Poll::Pending
+                }
                 Err(e) => Poll::Ready(Err(e)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use mio::net::TcpListener;
+    use std::net::{Ipv6Addr, Shutdown, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::connect::Connect;
+
+    use super::*;
+
+    #[test]
+    fn test_connection_echo() {
+        // Build the stderr logger.
+        env_logger::Builder::new()
+            .parse_default_env()
+            .format_file(false)
+            .format_target(false)
+            .init();
+
+        let method = ProxyMethod::Generic;
+        let mut poll = mio::Poll::new().unwrap();
+        let connect_token = Token(0);
+        let client_token = Token(1);
+        let server_token = Token(2);
+
+        let proxy_listener =
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+
+        let server_listener =
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let server_addr = server_listener.local_addr().unwrap();
+
+        // Echo server thread
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = server_listener.accept().unwrap();
+
+            let mut buf = [0; 1024];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    trace!("server: EOF");
+                    break; // EOF
+                }
+                trace!("server: read {n} bytes");
+                stream.write_all(&buf[..n]).unwrap(); // Echo back
+                trace!("server: write {n} bytes");
+            }
+        });
+
+        // Client thread
+        let client_thread = thread::spawn(move || {
+            let mut stream = StdTcpStream::connect(proxy_addr).unwrap();
+            stream.write_all(b"Hello, world!").unwrap();
+            trace!("client: write_all");
+            stream.shutdown(Shutdown::Write).unwrap();
+            trace!("client: shutdown");
+
+            thread::sleep(Duration::from_millis(100));
+            trace!("client: slept");
+
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).unwrap();
+            trace!("client: read");
+            assert_eq!(buf, b"Hello, world!");
+        });
+
+        // Proxy event loop
+        let (mut client, _) = proxy_listener.accept().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let client_sock = Stream::Tcp(TcpStream::from_std(client));
+
+        let dst = ResolvedDestination::SocketAddrs(vec![server_addr].into_boxed_slice());
+        let server_sock = connect(&mut poll, connect_token, &dst);
+
+        let mut events = mio::Events::with_capacity(1);
+        let mut connection = Connection::new(method, client_sock, server_sock).unwrap();
+        let (client_sock, server_sock) = connection.streams_mut();
+        poll.registry()
+            .register(
+                client_sock,
+                client_token,
+                Interest::READABLE | Interest::WRITABLE,
+            )
+            .unwrap();
+        poll.registry()
+            .reregister(
+                server_sock,
+                server_token,
+                Interest::READABLE | Interest::WRITABLE,
+            )
+            .unwrap();
+        for _ in 0..100 {
+            poll.poll(&mut events, Some(Duration::from_millis(10)))
+                .unwrap();
+
+            // dbg!(&events);
+
+            let mut client_rdy = Readiness::EMPTY;
+            let mut server_rdy = Readiness::EMPTY;
+
+            for event in &events {
+                if event.token() == client_token {
+                    client_rdy = client_rdy.or(Readiness::from_event(event));
+                } else if event.token() == server_token {
+                    server_rdy = server_rdy.or(Readiness::from_event(event));
+                } else {
+                    panic!("Unexpected event token: {:?}", event.token());
+                }
+            }
+
+            trace!("client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}");
+
+            if !client_rdy.is_empty() || !server_rdy.is_empty() {
+                match connection.poll(client_rdy, server_rdy) {
+                    Poll::Ready(res) => break, // Finished
+                    Poll::Ready(Err(e)) => panic!("Connection error: {}", e),
+                    Poll::Pending => (), // Still waiting for data
+                }
+            }
+        }
+
+        server_thread.join().unwrap();
+        client_thread.join().unwrap();
+
+        drop(connection);
+    }
+
+    fn connect(poll: &mut mio::Poll, token: Token, dst: &ResolvedDestination) -> Stream {
+        let mut connect = Connect::new(poll.registry(), token, dst).unwrap();
+        let mut events = mio::Events::with_capacity(1);
+        for _ in 0..100 {
+            poll.poll(&mut events, Some(Duration::from_millis(10)))
+                .unwrap();
+
+            for event in &events {
+                if event.token() == token && event.is_writable() {
+                    match connect.poll() {
+                        Poll::Ready(Ok(stream)) => return stream,
+                        Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                        Poll::Pending => (),
+                    }
+                }
+            }
+        }
+        panic!("Connection did not complete in time");
     }
 }
