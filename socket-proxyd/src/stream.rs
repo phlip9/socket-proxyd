@@ -19,11 +19,7 @@ pub(crate) enum Stream {
     Unix(UnixStream),
 }
 
-/// A wrapper around a [`Stream`] that also tracks readiness state.
-pub(crate) struct PollStream {
-    pub stream: Stream,
-    pub rdy: Readiness,
-}
+// const _: [(); 32] = [(); std::mem::size_of::<PollStream>()];
 
 /// The readiness state (readable | writable) of a [`Stream`].
 pub(crate) struct Readiness(usize);
@@ -171,6 +167,7 @@ impl Readiness {
     pub const EMPTY: Self = Self(0b00);
     pub const READABLE: Self = Self(0b01);
     pub const WRITABLE: Self = Self(0b10);
+    pub const READABLE_WRITABLE: Self = Self::READABLE.or(Self::WRITABLE);
 
     pub const fn is_empty(&self) -> bool {
         self.0 == Self::EMPTY.0
@@ -203,9 +200,8 @@ impl Readiness {
         Readiness(readiness)
     }
 
-    pub const fn or(mut self, other: Readiness) -> Self {
-        self.0 |= other.0;
-        self
+    pub const fn or(self, other: Readiness) -> Self {
+        Self(self.0 | other.0)
     }
 }
 

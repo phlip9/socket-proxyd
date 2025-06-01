@@ -42,6 +42,12 @@ pub(crate) enum ConnectionStatus {
     Closed,
 }
 
+/// A wrapper around a [`Stream`] that also tracks readiness state.
+struct PollStream {
+    pub stream: Stream,
+    pub rdy: Readiness,
+}
+
 // --- impl Connection --- //
 
 impl Connection {
@@ -110,8 +116,8 @@ pub(crate) mod splice {
     use std::os::unix::io::AsRawFd;
 
     pub struct Connection {
-        client: Stream,
-        server: Stream,
+        client: PollStream,
+        server: PollStream,
         status: ConnectionStatus,
         c2s: State,
         s2c: State,
@@ -129,8 +135,14 @@ pub(crate) mod splice {
     impl Connection {
         pub fn new(client: Stream, server: Stream) -> io::Result<Self> {
             Ok(Self {
-                client,
-                server,
+                client: PollStream {
+                    stream: client,
+                    rdy: Readiness::READABLE_WRITABLE,
+                },
+                server: PollStream {
+                    stream: server,
+                    rdy: Readiness::READABLE_WRITABLE,
+                },
                 status: ConnectionStatus::Connected,
                 c2s: State::new()?,
                 s2c: State::new()?,
@@ -138,7 +150,7 @@ pub(crate) mod splice {
         }
 
         pub fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
-            (&mut self.client, &mut self.server)
+            (&mut self.client.stream, &mut self.server.stream)
         }
 
         /// Poll forwarding data between client and server.
@@ -206,10 +218,8 @@ pub(crate) mod generic {
     use super::*;
 
     pub struct Connection {
-        client: Stream,
-        server: Stream,
-        client_rdy: Readiness,
-        server_rdy: Readiness,
+        client: PollStream,
+        server: PollStream,
         c2s: State,
         s2c: State,
     }
@@ -226,17 +236,21 @@ pub(crate) mod generic {
     impl Connection {
         pub fn new(client: Stream, server: Stream) -> Self {
             Self {
-                client,
-                server,
-                client_rdy: Readiness::EMPTY,
-                server_rdy: Readiness::EMPTY,
+                client: PollStream {
+                    stream: client,
+                    rdy: Readiness::READABLE_WRITABLE,
+                },
+                server: PollStream {
+                    stream: server,
+                    rdy: Readiness::READABLE_WRITABLE,
+                },
                 c2s: State::new(),
                 s2c: State::new(),
             }
         }
 
         pub fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
-            (&mut self.client, &mut self.server)
+            (&mut self.client.stream, &mut self.server.stream)
         }
 
         /// Poll forwarding data between client and server.
@@ -245,41 +259,29 @@ pub(crate) mod generic {
             client_rdy: Readiness,
             server_rdy: Readiness,
         ) -> Poll<io::Result<()>> {
-            self.client_rdy |= client_rdy;
-            self.server_rdy |= server_rdy;
+            self.client.rdy |= client_rdy;
+            self.server.rdy |= server_rdy;
 
             loop {
                 let mut maybe_have_work = false;
 
                 #[cfg(test)]
                 trace!(
-                    "poll: client_rdy: {:?}, server_rdy: {:?}",
-                    self.client_rdy, self.server_rdy
+                    "poll: client.rdy: {:?}, server.rdy: {:?}",
+                    self.client.rdy, self.server.rdy
                 );
 
                 // client -> server
                 trace!("client -> server");
-                match Self::poll_direction(
-                    &mut self.client,
-                    &mut self.server,
-                    &mut self.c2s,
-                    &mut self.client_rdy,
-                    &mut self.server_rdy,
-                ) {
+                match Self::poll_direction(&mut self.client, &mut self.server, &mut self.c2s) {
                     Ok(have_work) => maybe_have_work = have_work,
                     Err(e) => return Poll::Ready(Err(e)),
                 }
 
                 // server -> client
                 trace!("server -> client");
-                match Self::poll_direction(
-                    &mut self.server,
-                    &mut self.client,
-                    &mut self.s2c,
-                    &mut self.server_rdy,
-                    &mut self.client_rdy,
-                ) {
-                    Ok(have_work) => maybe_have_work = have_work,
+                match Self::poll_direction(&mut self.server, &mut self.client, &mut self.s2c) {
+                    Ok(have_work) => maybe_have_work |= have_work,
                     Err(e) => return Poll::Ready(Err(e)),
                 }
 
@@ -301,40 +303,38 @@ pub(crate) mod generic {
         /// more work to do. Returns `Ok(false)` if both directions are blocked
         /// or closed.
         fn poll_direction(
-            src: &mut Stream,
-            dst: &mut Stream,
+            src: &mut PollStream,
+            dst: &mut PollStream,
             state: &mut State,
-            src_rdy: &mut Readiness,
-            dst_rdy: &mut Readiness,
         ) -> io::Result<bool> {
             if state.write_closed {
                 trace!("poll_direction: write already closed");
-                src_rdy.unset_readable();
-                dst_rdy.unset_writable();
+                src.rdy.unset_readable();
+                dst.rdy.unset_writable();
                 return Ok(false);
             }
 
             if state.read_closed {
                 trace!("poll_direction: read already closed");
-                src_rdy.unset_readable();
+                src.rdy.unset_readable();
             }
 
             let mut maybe_have_work = false;
 
-            if src_rdy.is_readable() && !state.read_closed {
-                match state.poll_read(src, src_rdy) {
+            if src.rdy.is_readable() && !state.read_closed {
+                match state.poll_read(src) {
                     Poll::Ready(Ok(n)) => maybe_have_work = n > 0,
                     Poll::Ready(Err(e)) => return Err(e),
                     Poll::Pending => (),
                 }
             }
 
-            if dst_rdy.is_writable() && !state.write_closed {
-                match state.poll_write(dst, dst_rdy) {
+            if dst.rdy.is_writable() && !state.write_closed {
+                match state.poll_write(dst) {
                     Poll::Ready(Ok(n)) => {
                         // Write closed
                         if n == 0 {
-                            src_rdy.unset_readable();
+                            src.rdy.unset_readable();
                             return Ok(false);
                         } else {
                             maybe_have_work = true;
@@ -369,11 +369,9 @@ pub(crate) mod generic {
             self.buf.len() < self.buf.capacity()
         }
 
-        fn poll_read(
-            &mut self,
-            stream: &mut Stream,
-            rdy: &mut Readiness,
-        ) -> Poll<io::Result<usize>> {
+        fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+            let mut stream = &mut poll_stream.stream;
+            let mut rdy = &mut poll_stream.rdy;
             debug_assert!(!self.read_closed);
             debug_assert!(rdy.is_readable());
 
@@ -409,11 +407,9 @@ pub(crate) mod generic {
             }
         }
 
-        fn poll_write(
-            &mut self,
-            stream: &mut Stream,
-            rdy: &mut Readiness,
-        ) -> Poll<io::Result<usize>> {
+        fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+            let mut stream = &mut poll_stream.stream;
+            let mut rdy = &mut poll_stream.rdy;
             debug_assert!(!self.write_closed);
             debug_assert!(rdy.is_writable());
 
@@ -476,6 +472,7 @@ mod test {
     use std::time::Duration;
 
     use crate::connect::Connect;
+    use crate::stream::Stream;
 
     use super::*;
 
@@ -494,6 +491,7 @@ mod test {
         let client_token = Token(1);
         let server_token = Token(2);
 
+        // Setup listeners
         let proxy_listener =
             StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
@@ -536,7 +534,7 @@ mod test {
             assert_eq!(buf, b"Hello, world!");
         });
 
-        // Proxy event loop
+        // Setup connections
         let (mut client, _) = proxy_listener.accept().unwrap();
         client.set_nonblocking(true).unwrap();
         let client_sock = Stream::Tcp(TcpStream::from_std(client));
@@ -544,7 +542,6 @@ mod test {
         let dst = ResolvedDestination::SocketAddrs(vec![server_addr].into_boxed_slice());
         let server_sock = connect(&mut poll, connect_token, &dst);
 
-        let mut events = mio::Events::with_capacity(1);
         let mut connection = Connection::new(method, client_sock, server_sock).unwrap();
         let (client_sock, server_sock) = connection.streams_mut();
         poll.registry()
@@ -561,6 +558,9 @@ mod test {
                 Interest::READABLE | Interest::WRITABLE,
             )
             .unwrap();
+
+        // Event loop
+        let mut events = mio::Events::with_capacity(1);
         for _ in 0..100 {
             poll.poll(&mut events, Some(Duration::from_millis(10)))
                 .unwrap();
@@ -580,7 +580,7 @@ mod test {
                 }
             }
 
-            trace!("client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}");
+            trace!("event: client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}");
 
             if !client_rdy.is_empty() || !server_rdy.is_empty() {
                 match connection.poll(client_rdy, server_rdy) {
