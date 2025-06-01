@@ -286,3 +286,90 @@ impl std::fmt::Debug for Readiness {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
+    use std::thread;
+    use std::time::Duration;
+
+    fn poll_fn<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        for _ in 0..10 {
+            match f() {
+                Ok(res) => return Ok(res),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) => return Err(e),
+            }
+        }
+        panic!("poll_fn: operation did not complete within 10 attempts");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_stream_slice() {
+        use std::net::Shutdown;
+
+        use mio::unix::pipe;
+
+        // Create a TCP listener and connect to it
+        let mut listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let data = b"hello world";
+
+        // Client task
+        let client_handle = thread::spawn(move || {
+            let mut stream = StdTcpStream::connect(addr).unwrap();
+
+            // Write some test data
+            stream.write_all(data).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+
+            // Read back the echoed data
+            let mut buf = [0u8; 11];
+            stream.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"hello world");
+
+            stream.shutdown(Shutdown::Both).unwrap();
+        });
+
+        // Accept connection from client
+        let (mut server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut server = Stream::Tcp(TcpStream::from_std(server));
+
+        // Create a pipe
+        let (mut tx, mut rx) = pipe::new().unwrap();
+
+        // Echo data back to client via intermediate pipe
+        let mut maybe_tx = Some(tx);
+        let mut total_read_len = 0;
+        let mut total_write_len = 0;
+
+        loop {
+            if let Some(tx) = &mut maybe_tx {
+                let read_len = poll_fn(|| server.read_into_pipe(tx, 4 << 10)).unwrap();
+                total_read_len += dbg!(read_len);
+                if read_len == 0 {
+                    maybe_tx = None;
+                }
+            }
+
+            let write_len = poll_fn(|| dbg!(server.write_from_pipe(&mut rx, 4 << 10))).unwrap();
+            total_write_len += dbg!(write_len);
+            if write_len == 0 {
+                drop(rx);
+                break;
+            }
+        }
+
+        assert_eq!(data.len(), total_read_len);
+        assert_eq!(data.len(), total_write_len);
+
+        client_handle.join().unwrap();
+    }
+}
