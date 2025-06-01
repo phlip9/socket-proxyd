@@ -3,6 +3,7 @@ use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::task::Poll;
+use std::time::Duration;
 
 use mio::event::{self, Source as _};
 use mio::net::{TcpStream, UnixStream};
@@ -25,7 +26,7 @@ pub(crate) struct ServerConnect {
 // --- impl Connect --- //
 
 impl Connect {
-    pub(crate) fn connect(
+    pub(crate) fn new(
         registry: &Registry,
         token: Token,
         destination: &ResolvedDestination,
@@ -90,5 +91,106 @@ impl Connect {
                 Poll::Pending
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mio::Token;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdTcpListener};
+    use std::os::unix::net::SocketAddr as UnixSocketAddr;
+    use std::path::PathBuf;
+    use std::thread;
+    use std::time::Duration;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_connect_tcp() {
+        let mut poll = mio::Poll::new().unwrap();
+        let registry = poll.registry();
+        let token = Token(0);
+
+        // Start listening
+        let addr = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
+        let listener = StdTcpListener::bind(addr).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let destination = ResolvedDestination::SocketAddrs(vec![addr].into_boxed_slice());
+        let acceptor = thread::spawn(move || {
+            // Accept a connection
+            let (mut stream, _) = listener.accept().unwrap();
+        });
+
+        // Test that Connect::new creates a TCP connection
+        let mut connect = Connect::new(registry, token, &destination).unwrap();
+
+        // Poll the connect to completion
+        let mut events = mio::Events::with_capacity(1);
+        let mut connected = false;
+
+        for _ in 0..100 {
+            match connect.poll() {
+                Poll::Ready(Ok(_stream)) => {
+                    connected = true;
+                    break;
+                }
+                Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                Poll::Pending => {
+                    // Wait for the socket to become ready
+                    poll.poll(&mut events, Some(Duration::from_millis(100)))
+                        .unwrap();
+                }
+            }
+        }
+
+        assert!(connected, "Connection should have completed");
+        acceptor.join().unwrap();
+    }
+
+    #[test]
+    fn test_connect_unix() {
+        use std::os::unix::net::UnixListener as StdUnixListener;
+
+        let mut poll = mio::Poll::new().unwrap();
+        let registry = poll.registry();
+        let token = Token(0);
+
+        // Create a temporary Unix socket path
+        let temp_dir = tempdir().unwrap();
+        let socket_path = temp_dir.path().join("test.sock");
+        let unix_addr = UnixSocketAddr::from_pathname(&socket_path).unwrap();
+        let destination = ResolvedDestination::UnixSocketAddr(unix_addr.clone());
+
+        // Start listening on the Unix socket
+        let listener = StdUnixListener::bind(&socket_path).unwrap();
+        let acceptor = thread::spawn(move || {
+            // Accept a connection
+            let (stream, _) = listener.accept().unwrap();
+        });
+
+        // Test that Connect::new creates a Unix socket connection
+        let mut connect = Connect::new(registry, token, &destination).unwrap();
+
+        // Poll the connect to completion
+        let mut events = mio::Events::with_capacity(1);
+        let mut connected = false;
+
+        for _ in 0..100 {
+            match connect.poll() {
+                Poll::Ready(Ok(_stream)) => {
+                    connected = true;
+                    break;
+                }
+                Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                Poll::Pending => {
+                    // Wait for the socket to become ready
+                    poll.poll(&mut events, Some(Duration::from_millis(100)))
+                        .unwrap();
+                }
+            }
+        }
+
+        assert!(connected, "Unix socket connection should have completed");
+        acceptor.join().unwrap();
     }
 }
