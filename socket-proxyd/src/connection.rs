@@ -62,6 +62,7 @@ impl Connection {
         }
     }
 
+    /// Returns the inner client [`Stream`] and server [`Stream`] of this `Connection`.
     pub(crate) fn streams_mut(&mut self) -> (&mut Stream, &mut Stream) {
         match self {
             #[cfg(target_os = "linux")]
@@ -109,10 +110,11 @@ impl ProxyMethod {
 
 /// Linux-only proxying implementation using `splice`.
 #[cfg(target_os = "linux")]
-pub(crate) mod splice {
+mod splice {
     use super::*;
 
     use mio::unix::pipe;
+    use std::net::Shutdown;
     use std::os::unix::io::AsRawFd;
 
     pub struct Connection {
@@ -159,8 +161,92 @@ pub(crate) mod splice {
             client_rdy: Readiness,
             server_rdy: Readiness,
         ) -> Poll<io::Result<()>> {
-            // TODO: Implement splice-based forwarding
-            todo!()
+            self.client.rdy |= client_rdy;
+            self.server.rdy |= server_rdy;
+
+            loop {
+                let mut maybe_have_work = false;
+
+                trace!(
+                    "poll: client.rdy: {:?}, server.rdy: {:?}",
+                    self.client.rdy, self.server.rdy
+                );
+
+                // client -> server
+                trace!("client -> server");
+                match Self::poll_direction(&mut self.client, &mut self.server, &mut self.c2s) {
+                    Ok(have_work) => maybe_have_work = have_work,
+                    Err(e) => return Poll::Ready(Err(e)),
+                }
+
+                // server -> client
+                trace!("server -> client");
+                match Self::poll_direction(&mut self.server, &mut self.client, &mut self.s2c) {
+                    Ok(have_work) => maybe_have_work |= have_work,
+                    Err(e) => return Poll::Ready(Err(e)),
+                }
+
+                if self.c2s.write_closed && self.s2c.write_closed {
+                    trace!("closed");
+                    return Poll::Ready(Ok(()));
+                }
+
+                // No more work to do
+                if !maybe_have_work {
+                    return Poll::Pending;
+                }
+            }
+        }
+
+        /// Poll forwarding data in one direction.
+        ///
+        /// Returns `Ok(true)` if there was work done and we potentially have
+        /// more work to do. Returns `Ok(false)` if both directions are blocked
+        /// or closed.
+        fn poll_direction(
+            src: &mut PollStream,
+            dst: &mut PollStream,
+            state: &mut State,
+        ) -> io::Result<bool> {
+            if state.write_closed {
+                trace!("poll_direction: write already closed");
+                src.rdy.unset_readable();
+                dst.rdy.unset_writable();
+                return Ok(false);
+            }
+
+            if state.read_closed {
+                trace!("poll_direction: read already closed");
+                src.rdy.unset_readable();
+            }
+
+            let mut maybe_have_work = false;
+
+            if src.rdy.is_readable() && !state.read_closed {
+                match state.poll_read(src) {
+                    Poll::Ready(Ok(n)) => maybe_have_work = n > 0,
+                    Poll::Ready(Err(e)) => return Err(e),
+                    Poll::Pending => (),
+                }
+            }
+
+            if dst.rdy.is_writable() && !state.write_closed {
+                match state.poll_write(dst) {
+                    Poll::Ready(Ok(n)) => {
+                        // Write closed
+                        if n == 0 {
+                            src.rdy.unset_readable();
+                            return Ok(false);
+                        } else {
+                            maybe_have_work = true;
+                        }
+                    }
+                    Poll::Ready(Err(e)) => return Err(e),
+                    Poll::Pending => (),
+                }
+            }
+
+            Ok(maybe_have_work)
         }
     }
 
@@ -169,12 +255,12 @@ pub(crate) mod splice {
     impl State {
         fn new() -> io::Result<Self> {
             let (tx, rx) = pipe::new()?;
-            let buffer_size = set_and_get_pipe_buffer_size(&rx, super::BUFFER_SIZE)?;
+            let buffer_max_size = set_and_get_pipe_buffer_size(&rx, super::BUFFER_SIZE)?;
 
             Ok(Self {
                 tx,
                 rx,
-                buffer_max_size: buffer_size,
+                buffer_max_size,
                 buffer_size: 0,
                 write_closed: false,
                 read_closed: false,
@@ -187,6 +273,91 @@ pub(crate) mod splice {
 
         fn has_space(&self) -> bool {
             self.buffer_size < self.buffer_max_size
+        }
+
+        fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+            let mut stream = &mut poll_stream.stream;
+            let mut rdy = &mut poll_stream.rdy;
+            debug_assert!(!self.read_closed);
+            debug_assert!(rdy.is_readable());
+
+            trace!(
+                "read: rdy: {rdy:?}, buffer_size: {}/{}",
+                self.buffer_size, self.buffer_max_size,
+            );
+
+            if !self.has_space() {
+                trace!("read: buffer full, waiting for write");
+                return Poll::Pending;
+            }
+
+            let available_space = self.buffer_max_size - self.buffer_size;
+            match stream.read_into_pipe(&mut self.tx, available_space) {
+                Ok(0) => {
+                    trace!("read: EOF");
+                    self.read_closed = true;
+                    rdy.unset_readable();
+                    Poll::Ready(Ok(0))
+                }
+                Ok(n) => {
+                    trace!("read: {n} B");
+                    self.buffer_size += n;
+                    Poll::Ready(Ok(n))
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    trace!("read: WouldBlock");
+                    rdy.unset_readable();
+                    Poll::Pending
+                }
+                Err(e) => Poll::Ready(Err(e)),
+            }
+        }
+
+        fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+            let mut stream = &mut poll_stream.stream;
+            let mut rdy = &mut poll_stream.rdy;
+            debug_assert!(!self.write_closed);
+            debug_assert!(rdy.is_writable());
+
+            trace!(
+                "write: rdy: {rdy:?}, buffer_size: {}/{}",
+                self.buffer_size, self.buffer_max_size,
+            );
+
+            if self.is_empty() {
+                // The read side closed and we've finished flushing the buffer;
+                // time to shut down the write side.
+                if self.read_closed {
+                    trace!("write: buffer empty and read closed => write half-close");
+                    stream.shutdown(Shutdown::Write)?;
+                    self.write_closed = true;
+                    rdy.unset_writable();
+                    return Poll::Ready(Ok(0));
+                } else {
+                    trace!("write: buffer empty, waiting for read");
+                    return Poll::Pending;
+                }
+            }
+
+            match stream.write_from_pipe(&mut self.rx, self.buffer_size) {
+                Ok(0) => {
+                    trace!("write: EOF");
+                    self.write_closed = true;
+                    rdy.unset_writable();
+                    Poll::Ready(Ok(0)) // EOF
+                }
+                Ok(n) => {
+                    trace!("write: {n} B");
+                    self.buffer_size -= n;
+                    Poll::Ready(Ok(n))
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    trace!("write: WouldBlock");
+                    rdy.unset_writable();
+                    Poll::Pending
+                }
+                Err(e) => Poll::Ready(Err(e)),
+            }
         }
     }
 
@@ -213,7 +384,7 @@ pub(crate) mod splice {
 // --- generic proxying --- //
 
 /// Generic socket proxying implementation using `read`/`write`.
-pub(crate) mod generic {
+mod generic {
     use std::net::Shutdown;
 
     use super::*;
@@ -266,7 +437,6 @@ pub(crate) mod generic {
             loop {
                 let mut maybe_have_work = false;
 
-                #[cfg(test)]
                 trace!(
                     "poll: client.rdy: {:?}, server.rdy: {:?}",
                     self.client.rdy, self.server.rdy
@@ -468,6 +638,9 @@ pub(crate) mod generic {
 #[cfg(test)]
 mod test {
     use mio::net::TcpListener;
+    use rand::RngCore;
+    use rand::SeedableRng;
+    use rand::rngs::SmallRng;
     use std::net::{Ipv6Addr, Shutdown, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
     use std::thread;
     use std::time::Duration;
@@ -478,11 +651,21 @@ mod test {
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn test_connection_echo() {
+    fn test_connection_echo_splice() {
+        do_connection_echo_test(ProxyMethod::Splice);
+    }
+
+    #[test]
+    fn test_connection_echo_generic() {
+        do_connection_echo_test(ProxyMethod::Generic);
+    }
+
+    fn do_connection_echo_test(method: ProxyMethod) {
         logger::init_for_test();
 
-        let method = ProxyMethod::Generic;
+        let method = ProxyMethod::Splice;
         let mut poll = mio::Poll::new().unwrap();
         let connect_token = Token(0);
         let client_token = Token(1);
@@ -501,7 +684,7 @@ mod test {
         let server_thread = thread::spawn(move || {
             let (mut stream, _) = server_listener.accept().unwrap();
 
-            let mut buf = [0; 1024];
+            let mut buf = [0; 8 << 10];
             loop {
                 let n = stream.read(&mut buf).unwrap();
                 if n == 0 {
@@ -516,8 +699,12 @@ mod test {
 
         // Client thread
         let client_thread = thread::spawn(move || {
+            let mut rng = SmallRng::seed_from_u64(202506011359);
+            let mut write_buf = vec![0; 1 << 20];
+            rng.fill_bytes(&mut write_buf);
+
             let mut stream = StdTcpStream::connect(proxy_addr).unwrap();
-            stream.write_all(b"Hello, world!").unwrap();
+            stream.write_all(&write_buf).unwrap();
             trace!("client: write_all");
             stream.shutdown(Shutdown::Write).unwrap();
             trace!("client: write half-close");
@@ -525,10 +712,10 @@ mod test {
             thread::sleep(Duration::from_millis(20));
             trace!("client: slept");
 
-            let mut buf = Vec::new();
-            stream.read_to_end(&mut buf).unwrap();
+            let mut read_buf = Vec::new();
+            stream.read_to_end(&mut read_buf).unwrap();
             trace!("client: read");
-            assert_eq!(buf, b"Hello, world!");
+            assert_eq!(read_buf, write_buf);
         });
 
         // Setup connections
