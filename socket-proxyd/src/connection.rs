@@ -118,7 +118,6 @@ pub(crate) mod splice {
     pub struct Connection {
         client: PollStream,
         server: PollStream,
-        status: ConnectionStatus,
         c2s: State,
         s2c: State,
     }
@@ -128,6 +127,8 @@ pub(crate) mod splice {
         rx: pipe::Receiver,
         buffer_max_size: usize,
         buffer_size: usize,
+        read_closed: bool,
+        write_closed: bool,
     }
 
     // --- impl splice::Connection --- //
@@ -143,7 +144,6 @@ pub(crate) mod splice {
                     stream: server,
                     rdy: Readiness::READABLE_WRITABLE,
                 },
-                status: ConnectionStatus::Connected,
                 c2s: State::new()?,
                 s2c: State::new()?,
             })
@@ -160,8 +160,7 @@ pub(crate) mod splice {
             server_rdy: Readiness,
         ) -> Poll<io::Result<()>> {
             // TODO: Implement splice-based forwarding
-            // For now, this is a placeholder that will be implemented later
-            Poll::Pending
+            todo!()
         }
     }
 
@@ -177,6 +176,8 @@ pub(crate) mod splice {
                 rx,
                 buffer_max_size: buffer_size,
                 buffer_size: 0,
+                write_closed: false,
+                read_closed: false,
             })
         }
 

@@ -12,6 +12,9 @@ use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
 use socket2::{SockRef, Socket};
 
+#[cfg(target_os = "linux")]
+use mio::unix::pipe;
+
 /// A non-blocking [`mio`] [`TcpStream`] or [`UnixStream`].
 #[cfg_attr(test, derive(Debug))]
 pub(crate) enum Stream {
@@ -76,12 +79,57 @@ impl Stream {
         let fd = self.as_raw_fd();
         let mut sock = self.as_sockref();
         let buf_len = buf.len();
-        let read_len = sock.recv(buf.spare_capacity_mut())?;
-        // SAFETY: `recv` guarantees that `read_len` bytes were read into `buf`.
-        unsafe {
-            buf.set_len(buf_len + read_len);
+        loop {
+            match sock.recv(buf.spare_capacity_mut()) {
+                Ok(read_len) => {
+                    // SAFETY: `recv` guarantees that `read_len` bytes were read into `buf`.
+                    unsafe {
+                        buf.set_len(buf_len + read_len);
+                    }
+                    return Ok(read_len);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) => return Err(e),
+            }
         }
-        Ok(read_len)
+    }
+}
+
+// Zero-copy splice operations are only available on Linux.
+#[cfg(target_os = "linux")]
+impl Stream {
+    /// Reads data from the stream into the provided `pipe` using zero-copy
+    /// `splice`.
+    ///
+    /// Visually: `self -> (splice) -> pipe.tx`
+    pub fn read_into_pipe(&mut self, tx: &mut pipe::Sender, len: usize) -> io::Result<usize> {
+        Self::splice(self.as_fd(), tx.as_fd(), len)
+    }
+
+    /// Writes data from the provided `pipe` into the stream using zero-copy
+    /// `splice`.
+    ///
+    /// Visually: `pipe.rx -> (splice) -> self`
+    pub fn write_from_pipe(&mut self, rx: &mut pipe::Receiver, len: usize) -> io::Result<usize> {
+        Self::splice(rx.as_fd(), self.as_fd(), len)
+    }
+
+    fn splice(src: BorrowedFd, dst: BorrowedFd, len: usize) -> io::Result<usize> {
+        let res = unsafe {
+            libc::splice(
+                src.as_raw_fd(),
+                std::ptr::null_mut(),
+                dst.as_raw_fd(),
+                std::ptr::null_mut(),
+                len,
+                libc::SPLICE_F_MOVE | libc::SPLICE_F_NONBLOCK,
+            )
+        };
+        if res < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(res as usize)
+        }
     }
 }
 
