@@ -1,7 +1,9 @@
 //! High-performance socket proxy implementation with zero-copy forwarding on Linux.
 
 use crate::cli::{Args, Destination};
-use crate::connection::{Connect, Connection};
+use crate::connect::ServerConnect;
+use crate::connection::Connection;
+
 use listen_fds::{ListenFd, ListenFds};
 use log::{debug, error, info, warn};
 use mio::event::Event;
@@ -32,7 +34,7 @@ pub struct ProxyServer {
     listeners: Vec<Listener>,
     /// Newly accepted client connections that are waiting for a server
     /// connection.
-    pending_connections: Slab<Connect>,
+    pending_connections: Slab<ServerConnect>,
     /// Connected client<->server proxy connections
     connections: Slab<Connection>,
     /// Connected client socket `Token`s -> `connections`

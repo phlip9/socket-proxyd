@@ -3,9 +3,13 @@
 mod cli;
 
 #[cfg(unix)]
+mod connect;
+#[cfg(unix)]
 mod connection;
 #[cfg(unix)]
 mod proxy;
+#[cfg(unix)]
+mod stream;
 
 use crate::cli::Args;
 use crate::proxy::ProxyServer;

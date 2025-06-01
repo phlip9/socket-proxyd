@@ -1,31 +1,37 @@
 use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::task::Poll;
 
-use mio::event::Source;
+use mio::event::{self, Source as _};
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
 
 #[cfg(target_os = "linux")]
 use splice::BidiSpliceState;
 
+use crate::proxy::ResolvedDestination;
+use crate::stream::Stream;
 use generic::BidiBufferState;
 
 const BUFFER_SIZE: usize = 256 << 10; // 256 KiB
 
-/// An accepted client connection and a pending server connection waiting to be
-/// established. Once the server connection is established, this becomes a
-/// connected [`Connection`].
-pub(crate) struct Connect {
-    client: Stream,
-    server: Stream,
-}
-
 /// A _connected_ bidirectional proxy connection between client and server.
 pub(crate) struct Connection {
-    client: Stream,
-    server: Stream,
-    status: ConnectionStatus,
-    state: State,
+    pub client: Stream,
+    pub server: Stream,
+    pub status: ConnectionStatus,
+    pub state: State,
+}
+
+/// The method used for proxying data between client and server sockets.
+pub(crate) enum ProxyMethod {
+    /// Use zero-copy splice for proxying.
+    #[cfg(target_os = "linux")]
+    Splice,
+    /// Use buffered read/write for proxying.
+    Buffer,
 }
 
 /// The status of the connection.
@@ -37,95 +43,51 @@ pub(crate) enum ConnectionStatus {
     Closing,
 }
 
-/// A non-blocking [`mio`] [`TcpStream`] or [`UnixStream`].
-pub(crate) enum Stream {
-    Tcp(TcpStream),
-    Unix(UnixStream),
-}
-
 pub(crate) enum State {
     #[cfg(target_os = "linux")]
     Splice(BidiSpliceState),
     Buffer(BidiBufferState),
 }
 
-// --- impl Connect --- //
+// --- impl Connection --- //
 
-// --- impl Stream --- //
+impl Connection {
+    /// Create a new connected proxy connection.
+    ///
+    /// Both client and server streams must be connected and ready for I/O.
+    pub(crate) fn new(method: ProxyMethod, client: Stream, server: Stream) -> Self {
+        let state = match method {
+            #[cfg(target_os = "linux")]
+            ProxyMethod::Splice => {
+                match splice::BidiSpliceState::new() {
+                    Ok(splice_state) => State::Splice(splice_state),
+                    // TODO(phlip9): cache platform unsupported splice
+                    Err(_) => State::Buffer(generic::BidiBufferState::new()),
+                }
+            }
+            ProxyMethod::Buffer => State::Buffer(generic::BidiBufferState::new()),
+        };
 
-impl Stream {
-    /// Shuts down the read, write, or both halves of this connection.
-    pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
-        match self {
-            Stream::Tcp(stream) => stream.shutdown(how),
-            Stream::Unix(stream) => stream.shutdown(how),
+        Self {
+            client,
+            server,
+            status: ConnectionStatus::Connected,
+            state,
         }
     }
 }
 
-impl AsRawFd for Stream {
-    fn as_raw_fd(&self) -> RawFd {
-        match self {
-            Stream::Tcp(stream) => stream.as_raw_fd(),
-            Stream::Unix(stream) => stream.as_raw_fd(),
-        }
-    }
-}
+// --- impl ProxyMethod --- //
 
-impl Source for Stream {
-    fn register(
-        &mut self,
-        registry: &Registry,
-        token: Token,
-        interests: Interest,
-    ) -> io::Result<()> {
-        match self {
-            Stream::Tcp(stream) => stream.register(registry, token, interests),
-            Stream::Unix(stream) => stream.register(registry, token, interests),
+impl ProxyMethod {
+    fn platform_preferred() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            ProxyMethod::Splice
         }
-    }
-
-    fn reregister(
-        &mut self,
-        registry: &Registry,
-        token: Token,
-        interests: Interest,
-    ) -> io::Result<()> {
-        match self {
-            Stream::Tcp(stream) => stream.reregister(registry, token, interests),
-            Stream::Unix(stream) => stream.reregister(registry, token, interests),
-        }
-    }
-
-    fn deregister(&mut self, registry: &Registry) -> io::Result<()> {
-        match self {
-            Stream::Tcp(stream) => stream.deregister(registry),
-            Stream::Unix(stream) => stream.deregister(registry),
-        }
-    }
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Stream::Tcp(stream) => stream.read(buf),
-            Stream::Unix(stream) => stream.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Stream::Tcp(stream) => stream.write(buf),
-            Stream::Unix(stream) => stream.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Stream::Tcp(stream) => stream.flush(),
-            Stream::Unix(stream) => stream.flush(),
+        #[cfg(not(target_os = "linux"))]
+        {
+            ProxyMethod::Buffer
         }
     }
 }
@@ -134,6 +96,7 @@ impl Write for Stream {
 #[cfg(target_os = "linux")]
 pub(crate) mod splice {
     use mio::unix::pipe;
+    use std::io;
 
     pub struct BidiSpliceState {
         c2s: SpliceState,
@@ -145,6 +108,31 @@ pub(crate) mod splice {
         output: pipe::Sender,
         buffer_max_size: usize,
         buffer_size: usize,
+    }
+
+    impl BidiSpliceState {
+        pub fn new() -> io::Result<Self> {
+            let (c2s_tx, c2s_rx) = pipe::new()?;
+            let (s2c_tx, s2c_rx) = pipe::new()?;
+
+            // TODO(phlip9): attempt to set pipe buffer sizes and get actual
+            // buffer sizes
+
+            Ok(Self {
+                c2s: SpliceState {
+                    input: c2s_rx,
+                    output: c2s_tx,
+                    buffer_max_size: super::BUFFER_SIZE,
+                    buffer_size: 0,
+                },
+                s2c: SpliceState {
+                    input: s2c_rx,
+                    output: s2c_tx,
+                    buffer_max_size: super::BUFFER_SIZE,
+                    buffer_size: 0,
+                },
+            })
+        }
     }
 }
 
@@ -158,5 +146,20 @@ pub(crate) mod generic {
     pub struct BufferState {
         buf: Vec<u8>,
         pos: usize,
+    }
+
+    impl BidiBufferState {
+        pub fn new() -> Self {
+            Self {
+                c2s: BufferState {
+                    buf: Vec::with_capacity(super::BUFFER_SIZE),
+                    pos: 0,
+                },
+                s2c: BufferState {
+                    buf: Vec::with_capacity(super::BUFFER_SIZE),
+                    pos: 0,
+                },
+            }
+        }
     }
 }
