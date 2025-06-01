@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix;
 use std::path::Path;
 use std::path::PathBuf;
 use std::slice;
@@ -54,7 +55,7 @@ pub(crate) enum Listener {
 
 /// A socket proxy [`Destination`] but with fully resolved [`SocketAddr`]s.
 pub(crate) enum ResolvedDestination {
-    UnixSocketPath(PathBuf),
+    UnixSocketAddr(unix::net::SocketAddr),
     SocketAddrs(Box<[SocketAddr]>),
 }
 
@@ -63,7 +64,8 @@ pub(crate) enum ResolvedDestination {
 impl ResolvedDestination {
     fn resolve_from(destination: Destination) -> io::Result<Self> {
         match destination {
-            Destination::UnixSocketPath(path) => path.canonicalize().map(Self::UnixSocketPath),
+            Destination::UnixSocketPath(path) => todo!(),
+            Destination::UnixSocketAbstract(name) => todo!(),
             Destination::SocketAddr(addr) => Ok(Self::SocketAddrs(slice::from_ref(&addr).into())),
             Destination::HostnamePort { hostname, port } => {
                 let host_port = (hostname, port);

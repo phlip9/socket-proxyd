@@ -31,14 +31,17 @@ fn main() -> io::Result<()> {
     unsafe { ListenFds::unset_envs() };
 
     match &args.destination {
+        cli::Destination::UnixSocketAbstract(name) => {
+            info!("Destination: Abstract Unix socket {name}");
+        }
         cli::Destination::UnixSocketPath(path) => {
             info!("Destination: Unix socket at {}", path.display());
         }
         cli::Destination::SocketAddr(addr) => {
-            info!("Destination: Socket address {}", addr);
+            info!("Destination: Socket address {addr}");
         }
         cli::Destination::HostnamePort { hostname, port } => {
-            info!("Destination: {}:{}", hostname, port);
+            info!("Destination: {hostname}:{port}");
         }
     }
     info!("Max connections: {}", args.connections_max);

@@ -22,6 +22,8 @@ pub struct Args {
 pub enum Destination {
     /// Ex: /run/nginx/socket
     UnixSocketPath(PathBuf),
+    /// Ex: @nginx.socket
+    UnixSocketAbstract(String),
     /// Ex: 10.0.0.1:8080
     /// Ex: [::1]:4040
     SocketAddr(SocketAddr),

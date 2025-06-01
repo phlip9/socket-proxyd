@@ -79,6 +79,11 @@ fn print_help() {
 }
 
 pub(crate) fn parse_destination(value: &str) -> Result<Destination, lexopt::Error> {
+    // Check for abstract Unix socket (starts with @)
+    if let Some(abstract_name) = value.strip_prefix('@') {
+        return Ok(Destination::UnixSocketAbstract(abstract_name.to_owned()));
+    }
+
     // If it contains a colon, it must be a network address (SocketAddr or HostnamePort)
     if let Some(colon_pos) = value.rfind(':') {
         // Try parsing as a socket address first (IPv4:PORT or IPv6:PORT)
@@ -189,6 +194,22 @@ mod tests {
         assert_eq!(
             parse_destination("./relative/path.socket").unwrap(),
             Destination::UnixSocketPath(PathBuf::from("./relative/path.socket"))
+        );
+    }
+
+    #[test]
+    fn test_parse_destination_abstract_unix_socket() {
+        assert_eq!(
+            parse_destination("@abstract_socket").unwrap(),
+            Destination::UnixSocketAbstract("abstract_socket".into())
+        );
+        assert_eq!(
+            parse_destination("@my_service").unwrap(),
+            Destination::UnixSocketAbstract("my_service".into())
+        );
+        assert_eq!(
+            parse_destination("@").unwrap(),
+            Destination::UnixSocketAbstract("".into())
         );
     }
 
