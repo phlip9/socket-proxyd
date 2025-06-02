@@ -8,6 +8,8 @@ mod connect;
 #[cfg(unix)]
 mod connection;
 #[cfg(unix)]
+mod listener;
+#[cfg(unix)]
 mod proxy;
 #[cfg(unix)]
 mod stream;
