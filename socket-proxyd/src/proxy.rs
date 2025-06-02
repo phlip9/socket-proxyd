@@ -28,7 +28,7 @@ const MAX_LISTENERS: usize = 64;
 const MAX_PENDING_CONNECTIONS: usize = 256;
 
 /// Main proxy server that handles socket activation and connection management.
-pub struct ProxyServer {
+pub struct ProxyServer<S> {
     poll: Poll,
     events: Events,
     /// Listener sockets awaiting client connections to accept.
@@ -37,7 +37,7 @@ pub struct ProxyServer {
     /// connection.
     pending_connections: Slab<ServerConnect>,
     /// Connected client<->server proxy connections
-    connections: Slab<Connection>,
+    connections: Slab<Connection<S>>,
     /// Connected client socket `Token`s -> `connections`
     client_socket: Slab<usize>,
     /// Connected server socket `Token`s -> `connections`
