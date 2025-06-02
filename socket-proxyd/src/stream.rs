@@ -251,12 +251,16 @@ impl Readiness {
 
     pub fn from_event(event: &event::Event) -> Self {
         let mut readiness = Self::EMPTY.0;
-        if event.is_readable() || event.is_error() || event.is_read_closed() {
-            readiness |= Self::READABLE.0;
-        }
-        if event.is_writable() || event.is_error() || event.is_write_closed() {
-            readiness |= Self::WRITABLE.0;
-        }
+        readiness |= if event.is_readable() {
+            Self::READABLE.0
+        } else {
+            0
+        };
+        readiness |= if event.is_writable() {
+            Self::WRITABLE.0
+        } else {
+            0
+        };
         Readiness(readiness)
     }
 
