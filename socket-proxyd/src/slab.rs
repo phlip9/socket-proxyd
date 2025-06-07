@@ -9,30 +9,46 @@ const MAX_SIZE: usize = BitSet::SIZE as usize;
 /// It can hold up to 4096 elements.
 pub(crate) struct Slab<T> {
     alloced: BitSet,
-    data: [MaybeUninit<T>; MAX_SIZE],
+    data: Box<[MaybeUninit<T>; MAX_SIZE]>,
 }
+
+// const _: [(); 536] = [(); mem::size_of::<Slab<Connection<State>>>()];
 
 impl<T> Slab<T> {
     pub fn new() -> Self {
         Slab {
             alloced: BitSet::new(),
-            data: [const { MaybeUninit::uninit() }; MAX_SIZE],
+            data: Box::new([const { MaybeUninit::uninit() }; MAX_SIZE]),
         }
     }
 
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.alloced.is_empty()
     }
 
     #[inline]
-    pub fn is_full(&self) -> bool {
+    pub const fn is_full(&self) -> bool {
         self.alloced.is_full()
     }
 
     #[inline]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.alloced.len()
+    }
+
+    pub fn clear(&mut self) {
+        if mem::needs_drop::<T>() {
+            self.alloced.drain(|idx| {
+                // SAFETY: the `drain` callback is called only for indices that are
+                // allocated and initialized.
+                unsafe {
+                    self.data.get_unchecked_mut(idx as usize).assume_init_drop();
+                }
+            });
+        } else {
+            self.alloced.clear();
+        }
     }
 
     pub fn get(&self, idx: u32) -> Option<&T> {
@@ -97,6 +113,16 @@ impl<T> Drop for Slab<T> {
     }
 }
 
+// #[unsafe(no_mangle)]
+// pub fn slab_new() -> Slab<u32> {
+//     Slab::new()
+// }
+//
+// #[unsafe(no_mangle)]
+// pub fn slab_clear(slab: &mut Slab<u32>) {
+//     slab.clear();
+// }
+//
 // #[unsafe(no_mangle)]
 // pub fn slab_is_full(slab: &Slab<u32>) -> bool {
 //     slab.is_full()

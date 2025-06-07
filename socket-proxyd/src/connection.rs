@@ -29,6 +29,10 @@ pub(crate) struct Connection<S> {
     s2c: S,
 }
 
+// #[cfg(target_os = "linux")]
+// const _: [(); 176] = [(); std::mem::size_of::<Connection<splice::State>>()];
+// const _: [(); 144] = [(); std::mem::size_of::<Connection<generic::State>>()];
+
 /// A wrapper around a [`Stream`] that also tracks readiness state.
 pub(crate) struct PollStream {
     pub stream: Stream,

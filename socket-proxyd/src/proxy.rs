@@ -4,14 +4,14 @@ use crate::cli::{Args, Destination};
 use crate::connect::Connect;
 use crate::connection::{Connection, ForwardingState};
 use crate::listener::Listener;
-use crate::stream::Stream;
+use crate::slab::Slab;
+use crate::stream::{Readiness, Stream};
 
 use listen_fds::{ListenFd, ListenFds};
 use log::{debug, error, info, warn};
 use mio::event::{Event, Source as _};
 use mio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use mio::{Interest, Registry, Token};
-use slab::Slab;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
@@ -29,23 +29,22 @@ const EVENTS_CAPACITY: usize = 1024;
 const MAX_LISTENERS: usize = 16;
 const MAX_PENDING_CONNECTIONS: usize = 256;
 const MAX_CONNECTIONS: usize = 1024;
+const MAX_TOKENS: usize = MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS * 2;
 
 /// Main proxy server that handles socket activation and connection management.
 pub struct ProxyServer<S> {
     poll: mio::Poll,
     events: mio::Events,
+    config: ProxyConfig,
+    /// Buffer for coalescing events
+    events_buf: Vec<Readiness>,
     /// Listener sockets awaiting client connections to accept.
-    listeners: Vec<Listener>,
+    listeners: Box<[Listener]>,
     /// Newly accepted client connections that are waiting for a server
     /// connection.
     pending_connections: Slab<ServerConnect>,
     /// Connected client<->server proxy connections
     connections: Slab<Connection<S>>,
-    /// Connected client socket `Token`s -> `connections`
-    client_socket: Slab<usize>,
-    /// Connected server socket `Token`s -> `connections`
-    server_socket: Slab<usize>,
-    config: ProxyConfig,
 }
 
 struct ProxyConfig {
@@ -85,7 +84,7 @@ impl<S: ForwardingState> ProxyServer<S> {
                     Ok(listener)
                 })
             })
-            .collect::<io::Result<Vec<_>>>()?;
+            .collect::<io::Result<Box<[_]>>>()?;
 
         if listeners.is_empty() {
             return Err(io::Error::new(
@@ -105,11 +104,10 @@ impl<S: ForwardingState> ProxyServer<S> {
         Ok(Self {
             poll,
             events,
+            events_buf: Vec::with_capacity(EVENTS_CAPACITY),
             listeners,
-            pending_connections: Slab::with_capacity(MAX_PENDING_CONNECTIONS),
-            connections: Slab::with_capacity(MAX_CONNECTIONS),
-            client_socket: Slab::with_capacity(MAX_CONNECTIONS),
-            server_socket: Slab::with_capacity(MAX_CONNECTIONS),
+            pending_connections: Slab::new(),
+            connections: Slab::new(),
             config: ProxyConfig {
                 destination,
                 connections_max: args.connections_max,
@@ -122,8 +120,34 @@ impl<S: ForwardingState> ProxyServer<S> {
         Ok(())
     }
 
+    /// Run a single turn of the event loop, processing all ready events.
+    fn turn(&mut self, max_wait: Option<Duration>) -> io::Result<()> {
+        let events = &mut self.events;
+        match self.poll.poll(events, max_wait) {
+            Ok(()) => (),
+            Err(e) if e.kind() == ErrorKind::Interrupted => (),
+            Err(e) => return Err(e),
+        }
+
+        for event in events.iter() {}
+
+        Ok(())
+    }
+
     fn listener_idx_to_token(idx: usize) -> Token {
         Token(idx)
+    }
+
+    fn pending_connection_idx_to_token(idx: usize) -> Token {
+        Token(MAX_LISTENERS + idx)
+    }
+
+    fn client_connection_idx_to_token(idx: usize) -> Token {
+        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + idx)
+    }
+
+    fn server_connection_idx_to_token(idx: usize) -> Token {
+        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS + idx)
     }
 }
 

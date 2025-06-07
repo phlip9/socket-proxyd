@@ -18,7 +18,7 @@ pub(crate) struct BitSet {
 impl BitSet {
     pub const SIZE: u32 = 4096; // 64 chunks * 64 bits per chunk
 
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         BitSet {
             len: 0,
             l1: 0,
@@ -27,7 +27,7 @@ impl BitSet {
     }
 
     #[cfg(test)]
-    fn full() -> Self {
+    const fn full() -> Self {
         BitSet {
             len: Self::SIZE as usize,
             l1: u64::MAX,
@@ -36,18 +36,22 @@ impl BitSet {
     }
 
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     #[inline]
-    pub fn is_full(&self) -> bool {
+    pub const fn is_full(&self) -> bool {
         self.len == Self::SIZE as usize
     }
 
     #[inline]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.len
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::new();
     }
 
     #[cfg(test)]
@@ -67,7 +71,7 @@ impl BitSet {
     }
 
     /// Returns `true` if the bit at `idx` is allocated, `false` otherwise.
-    pub fn is_alloced(&self, idx: u32) -> bool {
+    pub const fn is_alloced(&self, idx: u32) -> bool {
         debug_assert!(idx < Self::SIZE, "Index out of bounds");
 
         let chunk_idx = (idx >> 6) & 0b0011_1111;

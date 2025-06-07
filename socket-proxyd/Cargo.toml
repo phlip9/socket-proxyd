@@ -12,7 +12,6 @@ libc = "0.2"
 listen-fds = { path = "../listen-fds" }
 log = { version = "0.4", features = ["release_max_level_info"] }
 mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
-slab = "0.4"
 socket2 = { version = "0.5", features = ["all"] }
 
 [dev-dependencies]

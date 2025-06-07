@@ -1,7 +1,9 @@
 #![allow(dead_code, unused)] // TODO(phlip9): remove
 
+mod bitset;
 mod cli;
 mod logger;
+mod slab;
 
 #[cfg(unix)]
 mod connect;
