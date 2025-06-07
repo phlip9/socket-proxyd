@@ -21,11 +21,7 @@ pub(crate) struct Connect {
 // --- impl Connect --- //
 
 impl Connect {
-    pub(crate) fn new(
-        registry: &Registry,
-        token: Token,
-        destination: &ResolvedDestination,
-    ) -> io::Result<Self> {
+    pub(crate) fn new(destination: &ResolvedDestination) -> io::Result<Self> {
         match destination {
             ResolvedDestination::SocketAddrs(addrs) => {
                 // TODO(phlip9): TCP connect will need its own state machine
@@ -33,41 +29,24 @@ impl Connect {
                 let addr = addrs.first().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "No addresses to connect to")
                 })?;
-
-                let socket = Self::connect_tcp_nonblocking(registry, token, *addr)?;
-                Ok(Self {
+                TcpStream::connect(*addr).map(|socket| Self {
                     socket: Some(Stream::Tcp(socket)),
                 })
             }
             ResolvedDestination::UnixSocketAddr(addr) => {
-                let socket = Self::connect_unix_nonblocking(registry, token, addr)?;
-                Ok(Self {
+                UnixStream::connect_addr(addr).map(|socket| Self {
                     socket: Some(Stream::Unix(socket)),
                 })
             }
         }
     }
 
-    /// Initiate a non-blocking TCP connection.
-    fn connect_tcp_nonblocking(
-        registry: &Registry,
-        token: Token,
-        addr: SocketAddr,
-    ) -> io::Result<TcpStream> {
-        let mut socket = TcpStream::connect(addr)?;
-        socket.register(registry, token, Interest::READABLE | Interest::WRITABLE)?;
-        Ok(socket)
-    }
-
-    /// Initiate a non-blocking Unix socket connection.
-    fn connect_unix_nonblocking(
-        registry: &Registry,
-        token: Token,
-        addr: &std::os::unix::net::SocketAddr,
-    ) -> io::Result<UnixStream> {
-        let mut socket = UnixStream::connect_addr(addr)?;
-        socket.register(registry, token, Interest::READABLE | Interest::WRITABLE)?;
-        Ok(socket)
+    pub(crate) fn register(&mut self, registry: &Registry, token: Token) -> io::Result<()> {
+        if let Some(socket) = self.socket.as_mut() {
+            socket.register(registry, token, Interest::READABLE | Interest::WRITABLE)
+        } else {
+            Ok(())
+        }
     }
 
     /// Poll the pending connect to completion.
@@ -143,7 +122,8 @@ mod tests {
         });
 
         // Test that Connect::new creates a TCP connection
-        let mut connect = Connect::new(registry, token, &destination).unwrap();
+        let mut connect = Connect::new(&destination).unwrap();
+        connect.register(registry, token).unwrap();
 
         event_loop(&mut poll, token, &mut connect);
         acceptor.join().unwrap();
@@ -164,7 +144,7 @@ mod tests {
         let destination = ResolvedDestination::UnixSocketAddr(unix_addr.clone());
 
         // Unix socket connect-before-bind should fail immediately
-        Connect::new(registry, token, &destination).unwrap_err();
+        Connect::new(&destination).unwrap_err();
 
         // Start listening on the Unix socket
         let listener = StdUnixListener::bind(&socket_path).unwrap();
@@ -174,7 +154,8 @@ mod tests {
         });
 
         // Test that Connect::new creates a Unix socket connection
-        let mut connect = Connect::new(registry, token, &destination).unwrap();
+        let mut connect = Connect::new(&destination).unwrap();
+        connect.register(registry, token).unwrap();
 
         event_loop(&mut poll, token, &mut connect);
         acceptor.join().unwrap();

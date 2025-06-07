@@ -81,6 +81,15 @@ impl<S: ForwardingState> Connection<S> {
         })
     }
 
+    #[inline]
+    pub(crate) fn add_client_rdy(&mut self, rdy: Readiness) {
+        self.client.rdy |= rdy;
+    }
+    #[inline]
+    pub(crate) fn add_server_rdy(&mut self, rdy: Readiness) {
+        self.server.rdy |= rdy;
+    }
+
     /// Poll forwarding data on this `Connection`
     ///
     /// ### Returns
@@ -626,7 +635,8 @@ mod test {
     }
 
     fn connect(poll: &mut mio::Poll, token: Token, dst: &ResolvedDestination) -> Stream {
-        let mut connect = Connect::new(poll.registry(), token, dst).unwrap();
+        let mut connect = Connect::new(dst).unwrap();
+        connect.register(poll.registry(), token).unwrap();
         let mut events = mio::Events::with_capacity(1);
         for _ in 0..100 {
             poll.poll(&mut events, Some(Duration::from_millis(10)))

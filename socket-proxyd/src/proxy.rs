@@ -4,7 +4,7 @@ use crate::cli::{Args, Destination};
 use crate::connect::Connect;
 use crate::connection::{Connection, ForwardingState};
 use crate::listener::Listener;
-use crate::slab::Slab;
+use crate::slab::{self, Slab};
 use crate::stream::{Readiness, Stream};
 
 use listen_fds::{ListenFd, ListenFds};
@@ -13,6 +13,7 @@ use mio::event::{Event, Source as _};
 use mio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use mio::{Interest, Registry, Token};
 use socket2::{Domain, Protocol, Socket, Type};
+use std::cmp::min;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -23,21 +24,23 @@ use std::os::unix;
 use std::path::Path;
 use std::path::PathBuf;
 use std::slice;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 const EVENTS_CAPACITY: usize = 1024;
 const MAX_LISTENERS: usize = 16;
 const MAX_PENDING_CONNECTIONS: usize = 256;
-const MAX_CONNECTIONS: usize = 1024;
+const MAX_CONNECTIONS: usize = slab::MAX_SIZE;
+
 const MAX_TOKENS: usize = MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS * 2;
 
 /// Main proxy server that handles socket activation and connection management.
 pub struct ProxyServer<S> {
     poll: mio::Poll,
-    events: mio::Events,
+    events: Option<mio::Events>,
     config: ProxyConfig,
-    /// Buffer for coalescing events
-    events_buf: Vec<Readiness>,
+    /// Buffer for tracking and coalescing ready `Connection` events
+    ready_connections: Vec<ConnectionIdx>,
     /// Listener sockets awaiting client connections to accept.
     listeners: Box<[Listener]>,
     /// Newly accepted client connections that are waiting for a server
@@ -65,6 +68,30 @@ pub(crate) enum ResolvedDestination {
     SocketAddrs(Box<[SocketAddr]>),
 }
 
+/// An index into one of the resource slabs.
+#[derive(Copy, Clone)]
+enum Idx {
+    Listener(ListenerIdx),
+    PendingConnection(PendingConnectionIdx),
+    ClientConnection(ConnectionIdx),
+    ServerConnection(ConnectionIdx),
+}
+
+/// An index into the listeners list.
+#[derive(Copy, Clone)]
+#[repr(transparent)]
+struct ListenerIdx(u16);
+
+/// An index into the pending connections slab.
+#[derive(Copy, Clone)]
+#[repr(transparent)]
+struct PendingConnectionIdx(u16);
+
+/// An index into the connections slab.
+#[derive(Copy, Clone)]
+#[repr(transparent)]
+struct ConnectionIdx(u16);
+
 // --- impl ProxyServer --- //
 
 impl<S: ForwardingState> ProxyServer<S> {
@@ -72,15 +99,23 @@ impl<S: ForwardingState> ProxyServer<S> {
         args: Args,
         listeners: impl Iterator<Item = io::Result<Listener>>,
     ) -> io::Result<Self> {
+        if args.connections_max > MAX_CONNECTIONS as u32 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("Maximum connections cannot exceed {MAX_CONNECTIONS}"),
+            ));
+        }
+
         let mut poll = mio::Poll::new()?;
         let mut events = mio::Events::with_capacity(EVENTS_CAPACITY);
 
+        // Register the listeners with the poll instance.
         let listeners = listeners
             .enumerate()
             .map(|(idx, res)| {
                 res.and_then(|mut listener| {
-                    let token = Self::listener_idx_to_token(idx);
-                    listener.register(poll.registry(), token, Interest::READABLE)?;
+                    let idx = ListenerIdx(idx as u16);
+                    listener.register(poll.registry(), idx.token(), Interest::READABLE)?;
                     Ok(listener)
                 })
             })
@@ -99,20 +134,23 @@ impl<S: ForwardingState> ProxyServer<S> {
             ));
         }
 
+        // Resolve the proxy destination up front.
+        // TODO(phlip9): periodically re-resolve the destination if it's a
+        // hostname?
         let destination = ResolvedDestination::resolve_from(args.destination)?;
 
         Ok(Self {
             poll,
-            events,
-            events_buf: Vec::with_capacity(EVENTS_CAPACITY),
-            listeners,
-            pending_connections: Slab::new(),
-            connections: Slab::new(),
+            events: Some(events),
             config: ProxyConfig {
                 destination,
                 connections_max: args.connections_max,
                 exit_idle_time: args.exit_idle_time,
             },
+            ready_connections: Vec::with_capacity(EVENTS_CAPACITY),
+            listeners,
+            pending_connections: Slab::new(),
+            connections: Slab::new(),
         })
     }
 
@@ -122,32 +160,119 @@ impl<S: ForwardingState> ProxyServer<S> {
 
     /// Run a single turn of the event loop, processing all ready events.
     fn turn(&mut self, max_wait: Option<Duration>) -> io::Result<()> {
-        let events = &mut self.events;
-        match self.poll.poll(events, max_wait) {
+        let mut events = self.events.take().unwrap();
+        match self.poll.poll(&mut events, max_wait) {
             Ok(()) => (),
             Err(e) if e.kind() == ErrorKind::Interrupted => (),
             Err(e) => return Err(e),
         }
 
-        for event in events.iter() {}
+        self.ready_connections.clear();
+        for event in events.iter() {
+            let token = event.token();
+            let rdy = Readiness::from_event(event);
+            let idx = Idx::from_token(event.token());
 
+            match idx {
+                Idx::Listener(idx) => self.handle_listener_event(idx, rdy),
+                Idx::PendingConnection(idx) => todo!(),
+                Idx::ClientConnection(idx) => todo!(),
+                Idx::ServerConnection(idx) => todo!(),
+            }
+        }
+
+        self.events = Some(events);
         Ok(())
     }
 
-    fn listener_idx_to_token(idx: usize) -> Token {
-        Token(idx)
+    fn handle_listener_event(&mut self, idx: ListenerIdx, rdy: Readiness) {
+        if !rdy.is_readable() {
+            return;
+        }
+
+        while let Poll::Ready(res) = self.listeners[idx.0 as usize].poll_accept() {
+            if let Err(err) = res.and_then(|client| self.handle_accept(client)) {
+                error!("Failed to accept client connection: {err}");
+            }
+        }
     }
 
-    fn pending_connection_idx_to_token(idx: usize) -> Token {
-        Token(MAX_LISTENERS + idx)
+    fn handle_accept(&mut self, client: Stream) -> io::Result<()> {
+        if self.pending_connections.len() >= MAX_PENDING_CONNECTIONS {
+            return Err(io::Error::new(
+                ErrorKind::QuotaExceeded,
+                "Too many pending connections: shedding load",
+            ));
+        }
+        if self.connections.len() >= self.config.connections_max as usize {
+            return Err(io::Error::new(
+                ErrorKind::QuotaExceeded,
+                "Too many active connections: shedding load",
+            ));
+        }
+
+        let connect =
+            Connect::new(&self.config.destination).map(|server_connect| ServerConnect {
+                client,
+                server_connect,
+            })?;
+
+        let (idx, connect) = self.pending_connections.insert(connect).unwrap();
+        let idx = PendingConnectionIdx(idx as u16);
+        connect
+            .server_connect
+            .register(self.poll.registry(), idx.token())?;
+        Ok(())
+    }
+}
+
+// --- impl *Idx --- //
+
+impl Idx {
+    fn from_token(token: Token) -> Self {
+        let token = token.0;
+        if token < MAX_LISTENERS {
+            Idx::Listener(ListenerIdx(token as u16))
+        } else if token < MAX_LISTENERS + MAX_PENDING_CONNECTIONS {
+            Idx::PendingConnection(PendingConnectionIdx((token - MAX_LISTENERS) as u16))
+        } else if token < MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS {
+            Idx::ClientConnection(ConnectionIdx(
+                (token - (MAX_LISTENERS + MAX_PENDING_CONNECTIONS)) as u16,
+            ))
+        } else if token < MAX_TOKENS {
+            Idx::ServerConnection(ConnectionIdx(
+                (token - (MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS)) as u16,
+            ))
+        } else {
+            panic!("Invalid token");
+        }
+    }
+}
+
+// #[unsafe(no_mangle)]
+// pub fn idx_from_token(token: Token) -> Idx {
+//     Idx::from_token(token)
+// }
+
+impl ListenerIdx {
+    const fn token(self) -> Token {
+        Token(self.0 as usize)
+    }
+}
+
+impl PendingConnectionIdx {
+    const fn token(self) -> Token {
+        Token(MAX_LISTENERS + self.0 as usize)
+    }
+}
+
+impl ConnectionIdx {
+    const fn client_token(self) -> Token {
+        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + self.0 as usize)
     }
 
-    fn client_connection_idx_to_token(idx: usize) -> Token {
-        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + idx)
-    }
-
-    fn server_connection_idx_to_token(idx: usize) -> Token {
-        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS + idx)
+    const fn server_token(self) -> Token {
+        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS + self.0 as usize)
     }
 }
 

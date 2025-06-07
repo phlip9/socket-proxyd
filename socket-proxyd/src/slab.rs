@@ -2,7 +2,7 @@ use std::mem::{self, MaybeUninit};
 
 use crate::bitset::BitSet;
 
-const MAX_SIZE: usize = BitSet::SIZE as usize;
+pub(crate) const MAX_SIZE: usize = BitSet::SIZE as usize;
 
 /// A fixed size, uniform slab allocator.
 ///
@@ -119,7 +119,12 @@ impl<T> Drop for Slab<T> {
 // }
 //
 // #[unsafe(no_mangle)]
-// pub fn slab_clear(slab: &mut Slab<u32>) {
+// pub fn slab_clear_copy(slab: &mut Slab<u32>) {
+//     slab.clear();
+// }
+//
+// #[unsafe(no_mangle)]
+// pub fn slab_clear_boxed(slab: &mut Slab<Box<u32>>) {
 //     slab.clear();
 // }
 //
