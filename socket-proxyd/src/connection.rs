@@ -199,7 +199,7 @@ impl<S: ForwardingState> Connection<S> {
 
 /// Linux-only proxying implementation using `splice`.
 #[cfg(target_os = "linux")]
-mod splice {
+pub(crate) mod splice {
     use super::*;
 
     use mio::unix::pipe;
@@ -359,7 +359,7 @@ mod splice {
 // --- generic proxying --- //
 
 /// Generic socket proxying implementation using `read`/`write`.
-mod generic {
+pub(crate) mod generic {
     use std::net::Shutdown;
 
     use super::*;

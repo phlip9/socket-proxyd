@@ -1,10 +1,10 @@
 pub(crate) fn init() {
-    try_init().expect("Failed to initialize logger");
+    try_init("info").expect("Failed to initialize logger");
 }
 
-pub(crate) fn try_init() -> Result<(), log::SetLoggerError> {
-    env_logger::Builder::new()
-        .parse_default_env()
+pub(crate) fn try_init(default_filter: &'static str) -> Result<(), log::SetLoggerError> {
+    let env = env_logger::Env::default().default_filter_or(default_filter);
+    env_logger::Builder::from_env(env)
         .format_file(false)
         .format_target(false)
         .format_timestamp(None)
@@ -12,5 +12,5 @@ pub(crate) fn try_init() -> Result<(), log::SetLoggerError> {
 }
 
 pub(crate) fn init_for_test() {
-    let _ = try_init();
+    let _ = try_init("off");
 }

@@ -2,10 +2,11 @@
 
 use crate::cli::{Args, Destination};
 use crate::connect::Connect;
-use crate::connection::{Connection, ForwardingState};
+use crate::connection::{self, Connection, ForwardingState};
 use crate::listener::Listener;
 use crate::slab::{self, Slab};
 use crate::stream::{Readiness, Stream};
+use log::trace;
 
 use listen_fds::{ListenFd, ListenFds};
 use log::{debug, error, info, warn};
@@ -50,6 +51,8 @@ pub struct ProxyServer<S> {
     connections: Slab<Connection<S>>,
 }
 
+// const _: [(); 1304] = [(); std::mem::size_of::<ProxyServer<connection::splice::State>>()];
+
 struct ProxyConfig {
     destination: ResolvedDestination,
     connections_max: u32,
@@ -70,6 +73,7 @@ pub(crate) enum ResolvedDestination {
 
 /// An index into one of the resource slabs.
 #[derive(Copy, Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 enum Idx {
     Listener(ListenerIdx),
     PendingConnection(PendingConnectionIdx),
@@ -79,16 +83,19 @@ enum Idx {
 
 /// An index into the listeners list.
 #[derive(Copy, Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 #[repr(transparent)]
 struct ListenerIdx(u16);
 
 /// An index into the pending connections slab.
 #[derive(Copy, Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 #[repr(transparent)]
 struct PendingConnectionIdx(u16);
 
 /// An index into the connections slab.
 #[derive(Copy, Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 #[repr(transparent)]
 struct ConnectionIdx(u16);
 
@@ -154,6 +161,11 @@ impl<S: ForwardingState> ProxyServer<S> {
         })
     }
 
+    fn is_idle(&self) -> bool {
+        // Check if there are no active connections or pending connections
+        self.connections.is_empty() && self.pending_connections.is_empty()
+    }
+
     /// Run the proxy server, processing events until it is stopped.
     pub(crate) fn run(&mut self) -> io::Result<()> {
         // TODO(phlip9): graceful shutdown
@@ -162,12 +174,26 @@ impl<S: ForwardingState> ProxyServer<S> {
         loop {
             self.turn(None)?;
         }
+    }
 
-        Ok(())
+    #[cfg(test)]
+    fn run_until_idle(&mut self) -> io::Result<()> {
+        loop {
+            self.turn(None)?;
+            if self.is_idle() {
+                return Ok(());
+            }
+        }
     }
 
     /// Run a single turn of the event loop, processing all ready events.
     fn turn(&mut self, max_wait: Option<Duration>) -> io::Result<()> {
+        trace!(
+            "turn: start: pending: {}, connections: {}",
+            self.pending_connections.len(),
+            self.connections.len()
+        );
+
         let mut events = self.events.take().unwrap();
         self.ready_connections.clear();
 
@@ -422,6 +448,198 @@ impl ResolvedDestination {
                 let addrs = host_port.to_socket_addrs()?.collect();
                 Ok(Self::SocketAddrs(addrs))
             }
+        }
+    }
+}
+
+// --- Tests --- //
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use mio::net::TcpListener;
+    use std::io::{Read, Write};
+    use std::iter;
+    use std::net::{
+        Ipv6Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream,
+    };
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::{connection, logger};
+
+    #[test]
+    fn test_proxy_server_e2e_flow_generic() {
+        do_test_proxy_server_e2e_flow::<connection::generic::State>();
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_proxy_server_e2e_flow_splice() {
+        do_test_proxy_server_e2e_flow::<connection::splice::State>();
+    }
+
+    fn do_test_proxy_server_e2e_flow<S: connection::ForwardingState>() {
+        logger::init_for_test();
+
+        // Setup: Create a test echo server
+        let echo_server_listener =
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let echo_server_addr = echo_server_listener.local_addr().unwrap();
+        let echo_server_thread = thread::spawn(move || {
+            let (mut stream, _) = echo_server_listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..n]).unwrap();
+            }
+        });
+
+        // Setup proxy server
+        let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let args = Args {
+            destination: Destination::SocketAddr(echo_server_addr),
+            connections_max: 10,
+            exit_idle_time: None,
+        };
+        let listeners = iter::once(Ok(Listener::Tcp(proxy_listener)));
+        let mut proxy = ProxyServer::<connection::State>::new(args, listeners).unwrap();
+
+        // Client thread that will connect through the proxy
+        let mut client = StdTcpStream::connect(proxy_addr).unwrap();
+        let client_thread = thread::spawn(move || {
+            // Send test data
+            let test_data = b"Hello, proxy world!";
+            client.write_all(test_data).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+
+            // Read echoed response
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).unwrap();
+
+            assert_eq!(response, test_data);
+        });
+
+        // Run the proxy server event loop
+        proxy.run_until_idle().unwrap();
+
+        // Wait for all threads to complete
+        client_thread.join().unwrap();
+        echo_server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn test_connection_limits_generic() {
+        do_test_connection_limits::<connection::generic::State>();
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_connection_limits_splice() {
+        do_test_connection_limits::<connection::splice::State>();
+    }
+
+    fn do_test_connection_limits<S: connection::ForwardingState>() {
+        logger::init_for_test();
+
+        // Echo server that accepts multiple connections
+        let echo_server_listener =
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let echo_server_addr = echo_server_listener.local_addr().unwrap();
+        let echo_server_thread = thread::spawn(move || {
+            // TODO(phlip9): ensure echo server cleans up
+            loop {
+                if let Ok((mut stream, _)) = echo_server_listener.accept() {
+                    thread::spawn(move || {
+                        let mut buf = [0; 1024];
+                        while let Ok(n) = stream.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            let _ = stream.write_all(&buf[..n]);
+                        }
+                    });
+                }
+            }
+        });
+
+        // Setup proxy with very low connection limit
+        let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let args = Args {
+            destination: Destination::SocketAddr(echo_server_addr),
+            connections_max: 2,
+            exit_idle_time: None,
+        };
+        let listeners = iter::once(Ok(Listener::Tcp(proxy_listener)));
+        let mut proxy = ProxyServer::<connection::State>::new(args, listeners).unwrap();
+
+        // Try to create more connections than the limit
+        let client_threads: Vec<_> = (0..4)
+            .map(|i| {
+                let mut client = StdTcpStream::connect(proxy_addr).unwrap();
+                thread::spawn(move || {
+                    let test_data = format!("Client {}", i);
+                    if client.write_all(test_data.as_bytes()).is_ok() {
+                        let _ = client.shutdown(std::net::Shutdown::Write);
+                        let mut response = Vec::new();
+                        match client.read_to_end(&mut response) {
+                            Ok(_) => response == test_data.as_bytes(),
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    }
+                })
+            })
+            .collect();
+
+        // Run the proxy server event loop
+        proxy.run_until_idle().unwrap();
+
+        // Collect results from client threads
+        let success_count = client_threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|&r| r)
+            .count();
+        assert!(
+            success_count <= 2,
+            "Too many successful connections: {success_count}"
+        );
+        assert!(
+            success_count > 0,
+            "Must be at least one successful connection: {success_count}"
+        );
+    }
+
+    #[test]
+    fn test_token_mapping() {
+        // Test idx<->token mappings round-trip
+        for i in 0..MAX_LISTENERS {
+            let idx = ListenerIdx(i as u16);
+            assert_eq!(Idx::Listener(idx), Idx::from_token(idx.token()));
+        }
+        for i in 0..MAX_PENDING_CONNECTIONS {
+            let idx = PendingConnectionIdx(i as u16);
+            assert_eq!(Idx::PendingConnection(idx), Idx::from_token(idx.token()));
+        }
+        for i in 0..MAX_CONNECTIONS {
+            let idx = ConnectionIdx(i as u16);
+            assert_eq!(
+                Idx::ClientConnection(idx),
+                Idx::from_token(idx.client_token())
+            );
+        }
+        for i in 0..MAX_CONNECTIONS {
+            let idx = ConnectionIdx(i as u16);
+            assert_eq!(
+                Idx::ServerConnection(idx),
+                Idx::from_token(idx.server_token())
+            );
         }
     }
 }
