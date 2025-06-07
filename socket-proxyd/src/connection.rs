@@ -1,16 +1,8 @@
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream as StdTcpStream};
-use std::ops;
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream as StdUnixStream;
+use std::io::{self, Write};
 use std::task::Poll;
 
 use log::trace;
-use mio::event::{self, Source as _};
-use mio::net::{TcpStream, UnixStream};
-use mio::{Interest, Registry, Token};
 
-use crate::proxy::ResolvedDestination;
 use crate::stream::{Readiness, Stream};
 
 const BUFFER_SIZE: usize = 256 << 10; // 256 KiB
@@ -34,7 +26,7 @@ pub(crate) struct Connection<S> {
 // const _: [(); 144] = [(); std::mem::size_of::<Connection<generic::State>>()];
 
 /// A wrapper around a [`Stream`] that also tracks readiness state.
-pub(crate) struct PollStream {
+pub struct PollStream {
     pub stream: Stream,
     pub rdy: Readiness,
 }
@@ -44,7 +36,7 @@ pub(crate) struct PollStream {
 /// buffering strategy.
 ///
 /// See: [`splice::State`] and [`generic::State`].
-pub(crate) trait ForwardingState: Sized {
+pub trait ForwardingState: Sized {
     fn new() -> io::Result<Self>;
 
     /// Poll reading data from the source stream into internal buffers.
@@ -90,7 +82,8 @@ impl<S: ForwardingState> Connection<S> {
         self.server.rdy |= rdy;
     }
 
-    pub fn poll_with_rdy(
+    #[cfg(test)]
+    fn poll_with_rdy(
         &mut self,
         client_rdy: Readiness,
         server_rdy: Readiness,
@@ -108,9 +101,9 @@ impl<S: ForwardingState> Connection<S> {
     /// * `Poll::Ready(Ok(()))` if the connection is fully closed.
     /// * `Poll::Ready(Err(e))` if an error occurred.
     /// * `Poll::Pending` if the connection is still active and data is being forwarded.
-    pub fn poll(&mut self) -> Poll<io::Result<()>> {
+    pub(crate) fn poll(&mut self) -> Poll<io::Result<()>> {
         loop {
-            let mut maybe_have_work = false;
+            let mut maybe_have_work;
 
             trace!(
                 "poll: client.rdy: {:?}, server.rdy: {:?}",
@@ -243,8 +236,8 @@ pub(crate) mod splice {
         }
 
         fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
-            let mut stream = &mut poll_stream.stream;
-            let mut rdy = &mut poll_stream.rdy;
+            let stream = &mut poll_stream.stream;
+            let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.is_read_closed);
             debug_assert!(rdy.is_readable());
 
@@ -281,8 +274,8 @@ pub(crate) mod splice {
         }
 
         fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
-            let mut stream = &mut poll_stream.stream;
-            let mut rdy = &mut poll_stream.rdy;
+            let stream = &mut poll_stream.stream;
+            let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.is_write_closed);
             debug_assert!(rdy.is_writable());
 
@@ -394,8 +387,8 @@ pub(crate) mod generic {
         }
 
         fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
-            let mut stream = &mut poll_stream.stream;
-            let mut rdy = &mut poll_stream.rdy;
+            let stream = &mut poll_stream.stream;
+            let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.read_closed);
             debug_assert!(rdy.is_readable());
 
@@ -432,8 +425,8 @@ pub(crate) mod generic {
         }
 
         fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
-            let mut stream = &mut poll_stream.stream;
-            let mut rdy = &mut poll_stream.rdy;
+            let stream = &mut poll_stream.stream;
+            let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.write_closed);
             debug_assert!(rdy.is_writable());
 
@@ -498,16 +491,23 @@ pub(crate) mod generic {
 
 #[cfg(test)]
 mod test {
-    use mio::net::TcpListener;
+    use mio::Interest;
+    use mio::Token;
+    use mio::net::TcpStream;
+
     use rand::RngCore;
     use rand::SeedableRng;
     use rand::rngs::SmallRng;
-    use std::net::{Ipv6Addr, Shutdown, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
+    use std::io::{Read, Write};
+    use std::net::{
+        Ipv6Addr, Shutdown, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream,
+    };
     use std::thread;
     use std::time::Duration;
 
     use crate::connect::Connect;
     use crate::logger;
+    use crate::proxy::ResolvedDestination;
     use crate::stream::Stream;
 
     use super::*;
@@ -579,7 +579,7 @@ mod test {
         });
 
         // Setup connections
-        let (mut client, _) = proxy_listener.accept().unwrap();
+        let (client, _) = proxy_listener.accept().unwrap();
         client.set_nonblocking(true).unwrap();
         let client_sock = Stream::Tcp(TcpStream::from_std(client));
 
@@ -628,7 +628,7 @@ mod test {
             if !client_rdy.is_empty() || !server_rdy.is_empty() {
                 match connection.poll_with_rdy(client_rdy, server_rdy) {
                     // Finished
-                    Poll::Ready(res) => {
+                    Poll::Ready(Ok(())) => {
                         drop(connection);
                         break;
                     }

@@ -2,9 +2,8 @@ use crate::cli::{Args, Destination};
 use lexopt::prelude::*;
 use std::ffi::OsStr;
 use std::net::SocketAddr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 

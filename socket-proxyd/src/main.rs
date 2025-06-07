@@ -1,26 +1,8 @@
-#![allow(dead_code, unused)] // TODO(phlip9): remove
-
-mod bitset;
-mod cli;
-mod logger;
-mod slab;
-
-#[cfg(unix)]
-mod connect;
-#[cfg(unix)]
-mod connection;
-#[cfg(unix)]
-mod listener;
-#[cfg(unix)]
-mod proxy;
-#[cfg(unix)]
-mod stream;
-
-use crate::cli::Args;
-use crate::proxy::ProxyServer;
 use listen_fds::ListenFds;
-use listener::Listener;
-use log::info;
+use socket_proxyd::cli::Args;
+use socket_proxyd::listener::Listener;
+use socket_proxyd::logger;
+use socket_proxyd::proxy::ProxyServer;
 use std::io;
 
 fn main() -> io::Result<()> {
@@ -37,7 +19,7 @@ fn main() -> io::Result<()> {
         .map(|res| res.and_then(|lfd| Listener::try_from_fd(lfd.fd)));
 
     // Create and run the proxy server
-    let mut server = ProxyServer::<connection::State>::new(args, listeners)?;
+    let mut server = ProxyServer::new(args, listeners)?;
     server.run()?;
 
     Ok(())

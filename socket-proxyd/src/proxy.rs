@@ -8,35 +8,32 @@ use crate::slab::{self, Slab};
 use crate::stream::{Readiness, Stream};
 use log::trace;
 
-use listen_fds::{ListenFd, ListenFds};
-use log::{debug, error, info, warn};
-use mio::event::{Event, Source as _};
-use mio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
-use mio::{Interest, Registry, Token};
-use socket2::{Domain, Protocol, Socket, Type};
-use std::cmp::min;
-use std::collections::HashMap;
+use log::error;
+use mio::event::Source as _;
+use mio::{Interest, Token};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix;
-use std::path::Path;
-use std::path::PathBuf;
 use std::slice;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const EVENTS_CAPACITY: usize = 1024;
 const MAX_LISTENERS: usize = 16;
-const MAX_PENDING_CONNECTIONS: usize = 256;
+const MAX_PENDING_CONNECTIONS: usize = slab::MAX_SIZE;
 const MAX_CONNECTIONS: usize = slab::MAX_SIZE;
 
 const MAX_TOKENS: usize = MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS * 2;
 
+pub type ProxyServer = ProxyServerImpl<connection::State>;
+pub type ProxyServerGeneric = ProxyServerImpl<connection::generic::State>;
+#[cfg(target_os = "linux")]
+pub type ProxyServerSplice = ProxyServerImpl<connection::splice::State>;
+
 /// Main proxy server that handles socket activation and connection management.
-pub struct ProxyServer<S> {
+pub struct ProxyServerImpl<S> {
     poll: mio::Poll,
     events: Option<mio::Events>,
     config: ProxyConfig,
@@ -56,7 +53,8 @@ pub struct ProxyServer<S> {
 struct ProxyConfig {
     destination: ResolvedDestination,
     connections_max: u32,
-    exit_idle_time: Option<Duration>,
+    // TODO(phlip9): implement
+    _exit_idle_time: Option<Duration>,
 }
 
 /// A client connection with a server connection being established.
@@ -101,7 +99,7 @@ struct ConnectionIdx(u16);
 
 // --- impl ProxyServer --- //
 
-impl<S: ForwardingState> ProxyServer<S> {
+impl<S: ForwardingState> ProxyServerImpl<S> {
     pub fn new(
         args: Args,
         listeners: impl Iterator<Item = io::Result<Listener>>,
@@ -113,8 +111,8 @@ impl<S: ForwardingState> ProxyServer<S> {
             ));
         }
 
-        let mut poll = mio::Poll::new()?;
-        let mut events = mio::Events::with_capacity(EVENTS_CAPACITY);
+        let poll = mio::Poll::new()?;
+        let events = mio::Events::with_capacity(EVENTS_CAPACITY);
 
         // Register the listeners with the poll instance.
         let listeners = listeners
@@ -152,7 +150,7 @@ impl<S: ForwardingState> ProxyServer<S> {
             config: ProxyConfig {
                 destination,
                 connections_max: args.connections_max,
-                exit_idle_time: args.exit_idle_time,
+                _exit_idle_time: args.exit_idle_time,
             },
             ready_connections: Vec::with_capacity(EVENTS_CAPACITY),
             listeners,
@@ -161,13 +159,14 @@ impl<S: ForwardingState> ProxyServer<S> {
         })
     }
 
+    #[cfg(test)]
     fn is_idle(&self) -> bool {
         // Check if there are no active connections or pending connections
         self.connections.is_empty() && self.pending_connections.is_empty()
     }
 
     /// Run the proxy server, processing events until it is stopped.
-    pub(crate) fn run(&mut self) -> io::Result<()> {
+    pub fn run(&mut self) -> io::Result<()> {
         // TODO(phlip9): graceful shutdown
 
         // Main event loop
@@ -206,7 +205,6 @@ impl<S: ForwardingState> ProxyServer<S> {
 
         // Process all events
         for event in events.iter() {
-            let token = event.token();
             let rdy = Readiness::from_event(event);
             let idx = Idx::from_token(event.token());
 
@@ -267,12 +265,6 @@ impl<S: ForwardingState> ProxyServer<S> {
 
     /// Handle a newly accepted client connection.
     fn handle_accept(&mut self, client: Stream) -> io::Result<()> {
-        if self.pending_connections.len() >= MAX_PENDING_CONNECTIONS {
-            return Err(io::Error::new(
-                ErrorKind::QuotaExceeded,
-                "Too many pending connections: shedding load",
-            ));
-        }
         if self.pending_connections.len() + self.connections.len()
             >= self.config.connections_max as usize
         {
@@ -325,7 +317,13 @@ impl<S: ForwardingState> ProxyServer<S> {
                     }
                 };
                 let idx = ConnectionIdx(idx as u16);
-                if let Err(err) = Self::handle_server_connected(&self.poll, idx, connection, rdy) {
+                if let Err(err) = Self::handle_server_connected(
+                    &self.poll,
+                    &mut self.ready_connections,
+                    idx,
+                    connection,
+                    rdy,
+                ) {
                     self.connections.remove(idx.0 as u32);
                     return Err(err);
                 }
@@ -342,6 +340,7 @@ impl<S: ForwardingState> ProxyServer<S> {
     /// Handle a newly connected connection that's ready for proxying.
     fn handle_server_connected(
         poll: &mio::Poll,
+        ready_connections: &mut Vec<ConnectionIdx>,
         idx: ConnectionIdx,
         connection: &mut Connection<S>,
         server_rdy: Readiness,
@@ -362,8 +361,9 @@ impl<S: ForwardingState> ProxyServer<S> {
             Interest::READABLE | Interest::WRITABLE,
         )?;
 
-        // Poll the new connection once
-        connection.poll_with_rdy(Readiness::EMPTY, server_rdy)?;
+        // Poll this connection later in this turn
+        connection.add_server_rdy(server_rdy);
+        ready_connections.push(idx);
 
         Ok(())
     }
@@ -465,7 +465,6 @@ mod test {
         Ipv6Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream,
     };
     use std::thread;
-    use std::time::Duration;
 
     use crate::{connection, logger};
 
@@ -507,7 +506,7 @@ mod test {
             exit_idle_time: None,
         };
         let listeners = iter::once(Ok(Listener::Tcp(proxy_listener)));
-        let mut proxy = ProxyServer::<connection::State>::new(args, listeners).unwrap();
+        let mut proxy = ProxyServerImpl::<S>::new(args, listeners).unwrap();
 
         // Client thread that will connect through the proxy
         let mut client = StdTcpStream::connect(proxy_addr).unwrap();
@@ -549,7 +548,7 @@ mod test {
         let echo_server_listener =
             StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
         let echo_server_addr = echo_server_listener.local_addr().unwrap();
-        let echo_server_thread = thread::spawn(move || {
+        let _echo_server_thread = thread::spawn(move || {
             // TODO(phlip9): ensure echo server cleans up
             loop {
                 if let Ok((mut stream, _)) = echo_server_listener.accept() {
@@ -575,7 +574,7 @@ mod test {
             exit_idle_time: None,
         };
         let listeners = iter::once(Ok(Listener::Tcp(proxy_listener)));
-        let mut proxy = ProxyServer::<connection::State>::new(args, listeners).unwrap();
+        let mut proxy = ProxyServerImpl::<S>::new(args, listeners).unwrap();
 
         // Try to create more connections than the limit
         let client_threads: Vec<_> = (0..4)

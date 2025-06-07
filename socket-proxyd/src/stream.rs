@@ -1,23 +1,20 @@
 use std::io::{self, Read, Write};
-use std::mem::MaybeUninit;
-use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::ops;
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::io::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::task::Poll;
 
-use mio::event::{self, Source as _};
+use mio::event;
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
-use socket2::{SockRef, Socket};
+use socket2::SockRef;
 
 #[cfg(target_os = "linux")]
 use mio::unix::pipe;
 
 /// A non-blocking [`mio`] [`TcpStream`] or [`UnixStream`].
 #[cfg_attr(test, derive(Debug))]
-pub(crate) enum Stream {
+pub enum Stream {
     Tcp(TcpStream),
     Unix(UnixStream),
 }
@@ -25,7 +22,7 @@ pub(crate) enum Stream {
 // const _: [(); 32] = [(); std::mem::size_of::<PollStream>()];
 
 /// The readiness state (readable | writable) of a [`Stream`].
-pub(crate) struct Readiness(usize);
+pub struct Readiness(usize);
 
 // --- impl Stream --- //
 
@@ -76,8 +73,7 @@ impl Stream {
     }
 
     pub fn read_into_vec_capacity(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        let fd = self.as_raw_fd();
-        let mut sock = self.as_sockref();
+        let sock = self.as_sockref();
         let buf_len = buf.len();
         loop {
             match sock.recv(buf.spare_capacity_mut()) {
@@ -340,12 +336,12 @@ mod tests {
         logger::init_for_test();
 
         // Create a TCP listener and connect to it
-        let mut listener = StdTcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let listener = StdTcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
 
         // Client task
         let client_handle = thread::spawn(move || {
-            let mut stream = StdTcpStream::connect(addr).unwrap();
+            let stream = StdTcpStream::connect(addr).unwrap();
 
             let mut rng = SmallRng::seed_from_u64(202506011309);
             let mut buf = vec![0u8; 1 << 20];
@@ -401,12 +397,12 @@ mod tests {
         });
 
         // Accept connection from client
-        let (mut server, _) = listener.accept().unwrap();
+        let (server, _) = listener.accept().unwrap();
         server.set_nonblocking(true).unwrap();
         let mut server = Stream::Tcp(TcpStream::from_std(server));
 
         // Create a pipe
-        let (mut tx, mut rx) = pipe::new().unwrap();
+        let (tx, mut rx) = pipe::new().unwrap();
 
         // Echo data back to client via intermediate pipe
         let mut maybe_tx = Some(tx);

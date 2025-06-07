@@ -1,11 +1,7 @@
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream as StdTcpStream};
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream as StdUnixStream;
+use std::io;
 use std::task::Poll;
-use std::time::Duration;
 
-use mio::event::{self, Source as _};
+use mio::event::Source as _;
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
 
@@ -49,14 +45,6 @@ impl Connect {
         }
     }
 
-    pub(crate) fn deregister(&mut self, registry: &Registry) -> io::Result<()> {
-        if let Some(socket) = self.socket.as_mut() {
-            socket.deregister(registry)
-        } else {
-            Ok(())
-        }
-    }
-
     /// Poll the pending connect to completion.
     pub(crate) fn poll(&mut self) -> Poll<io::Result<Stream>> {
         let mut socket = match self.socket.take() {
@@ -80,9 +68,8 @@ impl Connect {
 mod tests {
     use super::*;
     use mio::Token;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdTcpListener};
+    use std::net::{Ipv6Addr, SocketAddr, TcpListener as StdTcpListener};
     use std::os::unix::net::SocketAddr as UnixSocketAddr;
-    use std::path::PathBuf;
     use std::thread;
     use std::time::Duration;
     use tempfile::tempdir;
@@ -126,7 +113,7 @@ mod tests {
         let destination = ResolvedDestination::SocketAddrs(vec![addr].into_boxed_slice());
         let acceptor = thread::spawn(move || {
             // Accept a connection
-            let (mut stream, _) = listener.accept().unwrap();
+            let (_stream, _) = listener.accept().unwrap();
         });
 
         // Test that Connect::new creates a TCP connection
@@ -158,7 +145,7 @@ mod tests {
         let listener = StdUnixListener::bind(&socket_path).unwrap();
         let acceptor = thread::spawn(move || {
             // Accept a connection
-            let (stream, _) = listener.accept().unwrap();
+            let (_stream, _) = listener.accept().unwrap();
         });
 
         // Test that Connect::new creates a Unix socket connection

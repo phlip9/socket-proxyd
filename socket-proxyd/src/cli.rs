@@ -3,9 +3,8 @@
 mod parse;
 mod time_span;
 
-use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 pub struct Args {

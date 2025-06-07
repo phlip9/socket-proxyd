@@ -10,28 +10,13 @@ use crate::stream::Stream;
 
 /// A non-blocking [`mio`] [`TcpListener`] or [`UnixListener`]
 #[cfg_attr(test, derive(Debug))]
-pub(crate) enum Listener {
+pub enum Listener {
     Tcp(TcpListener),
     Unix(UnixListener),
 }
 
 impl Listener {
-    pub(crate) fn poll_accept(&mut self) -> Poll<io::Result<Stream>> {
-        loop {
-            let res = match self {
-                Listener::Tcp(l) => l.accept().map(|(s, _)| Stream::Tcp(s)),
-                Listener::Unix(l) => l.accept().map(|(s, _)| Stream::Unix(s)),
-            };
-            match res {
-                Ok(stream) => return Poll::Ready(Ok(stream)),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-        }
-    }
-
-    pub(crate) fn try_from_fd(fd: OwnedFd) -> io::Result<Self> {
+    pub fn try_from_fd(fd: OwnedFd) -> io::Result<Self> {
         let sock = Socket::from(fd);
 
         if sock.r#type()? != Type::STREAM {
@@ -55,6 +40,21 @@ impl Listener {
                 io::ErrorKind::InvalidInput,
                 "Unsupported listener socket kind",
             ))
+        }
+    }
+
+    pub(crate) fn poll_accept(&mut self) -> Poll<io::Result<Stream>> {
+        loop {
+            let res = match self {
+                Listener::Tcp(l) => l.accept().map(|(s, _)| Stream::Tcp(s)),
+                Listener::Unix(l) => l.accept().map(|(s, _)| Stream::Unix(s)),
+            };
+            match res {
+                Ok(stream) => return Poll::Ready(Ok(stream)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Poll::Ready(Err(e)),
+            }
         }
     }
 }

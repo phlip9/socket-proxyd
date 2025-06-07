@@ -1,4 +1,4 @@
-pub(crate) fn init() {
+pub fn init() {
     try_init("info").expect("Failed to initialize logger");
 }
 
@@ -11,6 +11,7 @@ pub(crate) fn try_init(default_filter: &'static str) -> Result<(), log::SetLogge
         .try_init()
 }
 
+#[cfg(test)]
 pub(crate) fn init_for_test() {
     let _ = try_init("off");
 }

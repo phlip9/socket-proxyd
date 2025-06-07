@@ -35,11 +35,13 @@ impl BitSet {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[cfg(test)]
     #[inline]
     pub const fn is_full(&self) -> bool {
         self.len == Self::SIZE as usize
@@ -48,10 +50,6 @@ impl BitSet {
     #[inline]
     pub const fn len(&self) -> usize {
         self.len
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::new();
     }
 
     #[cfg(test)]
@@ -189,10 +187,6 @@ mod test {
             self.0.is_empty()
         }
 
-        fn is_full(&self) -> bool {
-            self.0.len() == 4096
-        }
-
         fn len(&self) -> usize {
             self.0.len()
         }
@@ -254,7 +248,7 @@ mod test {
     }
 
     fn do_fuzz(rng: &mut impl Rng, bitset: &mut BitSet, model: &mut Model) {
-        for idx in 0..5 {
+        for _ in 0..5 {
             let op = Op::random(rng);
             match op {
                 Op::Alloc => {

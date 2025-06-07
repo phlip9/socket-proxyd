@@ -22,11 +22,13 @@ impl<T> Slab<T> {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.alloced.is_empty()
     }
 
+    #[cfg(test)]
     #[inline]
     pub const fn is_full(&self) -> bool {
         self.alloced.is_full()
@@ -37,20 +39,7 @@ impl<T> Slab<T> {
         self.alloced.len()
     }
 
-    pub fn clear(&mut self) {
-        if mem::needs_drop::<T>() {
-            self.alloced.drain(|idx| {
-                // SAFETY: the `drain` callback is called only for indices that are
-                // allocated and initialized.
-                unsafe {
-                    self.data.get_unchecked_mut(idx as usize).assume_init_drop();
-                }
-            });
-        } else {
-            self.alloced.clear();
-        }
-    }
-
+    #[cfg(test)]
     pub fn get(&self, idx: u32) -> Option<&T> {
         if self.alloced.is_alloced(idx) {
             // SAFETY: is_alloced => idx is inbounds, allocated, and initialized.
@@ -60,6 +49,7 @@ impl<T> Slab<T> {
         }
     }
 
+    #[cfg(test)]
     unsafe fn get_unchecked(&self, idx: u32) -> &T {
         unsafe { self.data.get_unchecked(idx as usize).assume_init_ref() }
     }
@@ -116,16 +106,6 @@ impl<T> Drop for Slab<T> {
 // #[unsafe(no_mangle)]
 // pub fn slab_new() -> Slab<u32> {
 //     Slab::new()
-// }
-//
-// #[unsafe(no_mangle)]
-// pub fn slab_clear_copy(slab: &mut Slab<u32>) {
-//     slab.clear();
-// }
-//
-// #[unsafe(no_mangle)]
-// pub fn slab_clear_boxed(slab: &mut Slab<Box<u32>>) {
-//     slab.clear();
 // }
 //
 // #[unsafe(no_mangle)]
