@@ -90,6 +90,17 @@ impl<S: ForwardingState> Connection<S> {
         self.server.rdy |= rdy;
     }
 
+    pub fn poll_with_rdy(
+        &mut self,
+        client_rdy: Readiness,
+        server_rdy: Readiness,
+    ) -> Poll<io::Result<()>> {
+        self.client.rdy |= client_rdy;
+        self.server.rdy |= server_rdy;
+
+        self.poll()
+    }
+
     /// Poll forwarding data on this `Connection`
     ///
     /// ### Returns
@@ -97,10 +108,7 @@ impl<S: ForwardingState> Connection<S> {
     /// * `Poll::Ready(Ok(()))` if the connection is fully closed.
     /// * `Poll::Ready(Err(e))` if an error occurred.
     /// * `Poll::Pending` if the connection is still active and data is being forwarded.
-    pub fn poll(&mut self, client_rdy: Readiness, server_rdy: Readiness) -> Poll<io::Result<()>> {
-        self.client.rdy |= client_rdy;
-        self.server.rdy |= server_rdy;
-
+    pub fn poll(&mut self) -> Poll<io::Result<()>> {
         loop {
             let mut maybe_have_work = false;
 
@@ -618,7 +626,7 @@ mod test {
             trace!("event: client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}");
 
             if !client_rdy.is_empty() || !server_rdy.is_empty() {
-                match connection.poll(client_rdy, server_rdy) {
+                match connection.poll_with_rdy(client_rdy, server_rdy) {
                     // Finished
                     Poll::Ready(res) => {
                         drop(connection);

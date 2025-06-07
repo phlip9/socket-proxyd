@@ -154,30 +154,71 @@ impl<S: ForwardingState> ProxyServer<S> {
         })
     }
 
+    /// Run the proxy server, processing events until it is stopped.
     pub(crate) fn run(&mut self) -> io::Result<()> {
+        // TODO(phlip9): graceful shutdown
+
+        // Main event loop
+        loop {
+            self.turn(None)?;
+        }
+
         Ok(())
     }
 
     /// Run a single turn of the event loop, processing all ready events.
     fn turn(&mut self, max_wait: Option<Duration>) -> io::Result<()> {
         let mut events = self.events.take().unwrap();
+        self.ready_connections.clear();
+
+        // Wait for new readiness events, waiting up to `max_wait` duration.
         match self.poll.poll(&mut events, max_wait) {
             Ok(()) => (),
             Err(e) if e.kind() == ErrorKind::Interrupted => (),
             Err(e) => return Err(e),
         }
 
-        self.ready_connections.clear();
+        // Process all events
         for event in events.iter() {
             let token = event.token();
             let rdy = Readiness::from_event(event);
             let idx = Idx::from_token(event.token());
 
-            match idx {
-                Idx::Listener(idx) => self.handle_listener_event(idx, rdy),
-                Idx::PendingConnection(idx) => todo!(),
-                Idx::ClientConnection(idx) => todo!(),
-                Idx::ServerConnection(idx) => todo!(),
+            let res = match idx {
+                Idx::Listener(idx) => {
+                    self.handle_listener_event(idx, rdy);
+                    Ok(())
+                }
+                Idx::PendingConnection(idx) => self.handle_pending_connection_event(idx, rdy),
+                Idx::ClientConnection(idx) => {
+                    if let Some(conn) = self.connections.get_mut(idx.0 as u32) {
+                        conn.add_client_rdy(rdy);
+                        self.ready_connections.push(idx);
+                    }
+                    Ok(())
+                }
+                Idx::ServerConnection(idx) => {
+                    if let Some(conn) = self.connections.get_mut(idx.0 as u32) {
+                        conn.add_server_rdy(rdy);
+                        self.ready_connections.push(idx);
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(err) = res {
+                error!("{err}");
+            }
+        }
+
+        // Process all ready connections
+        for idx in &self.ready_connections {
+            if let Some(conn) = self.connections.get_mut(idx.0 as u32) {
+                if let Poll::Ready(res) = conn.poll() {
+                    if let Err(err) = res {
+                        error!("Connection error: {err}");
+                    }
+                    self.connections.remove(idx.0 as u32);
+                }
             }
         }
 
@@ -185,6 +226,7 @@ impl<S: ForwardingState> ProxyServer<S> {
         Ok(())
     }
 
+    /// Handle a readiness event for a listener socket.
     fn handle_listener_event(&mut self, idx: ListenerIdx, rdy: Readiness) {
         if !rdy.is_readable() {
             return;
@@ -197,6 +239,7 @@ impl<S: ForwardingState> ProxyServer<S> {
         }
     }
 
+    /// Handle a newly accepted client connection.
     fn handle_accept(&mut self, client: Stream) -> io::Result<()> {
         if self.pending_connections.len() >= MAX_PENDING_CONNECTIONS {
             return Err(io::Error::new(
@@ -204,7 +247,9 @@ impl<S: ForwardingState> ProxyServer<S> {
                 "Too many pending connections: shedding load",
             ));
         }
-        if self.connections.len() >= self.config.connections_max as usize {
+        if self.pending_connections.len() + self.connections.len()
+            >= self.config.connections_max as usize
+        {
             return Err(io::Error::new(
                 ErrorKind::QuotaExceeded,
                 "Too many active connections: shedding load",
@@ -222,6 +267,78 @@ impl<S: ForwardingState> ProxyServer<S> {
         connect
             .server_connect
             .register(self.poll.registry(), idx.token())?;
+        Ok(())
+    }
+
+    /// Handle a readiness event for a pending (server) connection.
+    fn handle_pending_connection_event(
+        &mut self,
+        idx: PendingConnectionIdx,
+        rdy: Readiness,
+    ) -> io::Result<()> {
+        if !rdy.is_readable() && !rdy.is_writable() {
+            return Ok(());
+        }
+
+        let connect = match self.pending_connections.get_mut(idx.0 as u32) {
+            Some(connect) => connect,
+            None => return Ok(()),
+        };
+
+        match connect.server_connect.poll() {
+            Poll::Ready(Ok(server)) => {
+                let connect = self.pending_connections.remove(idx.0 as u32).unwrap();
+                let connection = Connection::new(connect.client, server)?;
+                let (idx, connection) = match self.connections.insert(connection) {
+                    Some((idx, connection)) => (idx, connection),
+                    None => {
+                        return Err(io::Error::new(
+                            ErrorKind::QuotaExceeded,
+                            "Too many active connections: shedding load",
+                        ));
+                    }
+                };
+                let idx = ConnectionIdx(idx as u16);
+                if let Err(err) = Self::handle_server_connected(&self.poll, idx, connection, rdy) {
+                    self.connections.remove(idx.0 as u32);
+                    return Err(err);
+                }
+            }
+            Poll::Ready(Err(err)) => {
+                self.pending_connections.remove(idx.0 as u32);
+                return Err(err);
+            }
+            Poll::Pending => (),
+        }
+        Ok(())
+    }
+
+    /// Handle a newly connected connection that's ready for proxying.
+    fn handle_server_connected(
+        poll: &mio::Poll,
+        idx: ConnectionIdx,
+        connection: &mut Connection<S>,
+        server_rdy: Readiness,
+    ) -> io::Result<()> {
+        let registry = poll.registry();
+
+        // Re-register the server stream with the new token
+        registry.reregister(
+            &mut connection.server.stream,
+            idx.server_token(),
+            Interest::READABLE | Interest::WRITABLE,
+        )?;
+
+        // Register the client stream for readiness events
+        poll.registry().register(
+            &mut connection.client.stream,
+            idx.client_token(),
+            Interest::READABLE | Interest::WRITABLE,
+        )?;
+
+        // Poll the new connection once
+        connection.poll_with_rdy(Readiness::EMPTY, server_rdy)?;
+
         Ok(())
     }
 }

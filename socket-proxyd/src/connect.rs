@@ -49,6 +49,14 @@ impl Connect {
         }
     }
 
+    pub(crate) fn deregister(&mut self, registry: &Registry) -> io::Result<()> {
+        if let Some(socket) = self.socket.as_mut() {
+            socket.deregister(registry)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Poll the pending connect to completion.
     pub(crate) fn poll(&mut self) -> Poll<io::Result<Stream>> {
         let mut socket = match self.socket.take() {
