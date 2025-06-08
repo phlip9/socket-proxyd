@@ -3,7 +3,7 @@ use std::task::Poll;
 
 use log::trace;
 
-use crate::stream::{Readiness, Stream};
+use crate::poll::stream::{Readiness, Stream};
 
 const BUFFER_SIZE: usize = 256 << 10; // 256 KiB
 
@@ -505,10 +505,10 @@ mod test {
     use std::thread;
     use std::time::Duration;
 
-    use crate::connect::Connect;
     use crate::logger;
-    use crate::proxy::ResolvedDestination;
-    use crate::stream::Stream;
+    use crate::poll::connect::Connect;
+    use crate::poll::proxy::ResolvedDestination;
+    use crate::poll::stream::Stream;
 
     use super::*;
 

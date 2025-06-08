@@ -1,11 +1,11 @@
 //! High-performance socket proxy implementation with zero-copy forwarding on Linux.
 
 use crate::cli::{Args, Destination};
-use crate::connect::Connect;
-use crate::connection::{self, Connection, ForwardingState};
-use crate::listener::Listener;
+use crate::poll::connect::Connect;
+use crate::poll::connection::{self, Connection, ForwardingState};
+use crate::poll::listener::Listener;
+use crate::poll::stream::{Readiness, Stream};
 use crate::slab::{self, Slab};
-use crate::stream::{Readiness, Stream};
 use log::trace;
 
 use log::error;
@@ -464,7 +464,7 @@ mod test {
     };
     use std::thread;
 
-    use crate::{connection, logger};
+    use crate::{logger, poll::connection};
 
     #[test]
     fn test_proxy_server_e2e_flow_generic() {

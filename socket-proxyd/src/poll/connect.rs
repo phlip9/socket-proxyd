@@ -5,8 +5,8 @@ use mio::event::Source as _;
 use mio::net::{TcpStream, UnixStream};
 use mio::{Interest, Registry, Token};
 
-use crate::proxy::ResolvedDestination;
-use crate::stream::Stream;
+use crate::poll::proxy::ResolvedDestination;
+use crate::poll::stream::Stream;
 
 /// A pending connection to a socket that is being established.
 #[cfg_attr(test, derive(Debug))]

@@ -1,8 +1,8 @@
 use listen_fds::ListenFds;
 use socket_proxyd::cli::Args;
-use socket_proxyd::listener::Listener;
 use socket_proxyd::logger;
-use socket_proxyd::proxy::ProxyServer;
+use socket_proxyd::poll::listener::Listener;
+use socket_proxyd::poll::proxy::ProxyServer;
 use std::io;
 
 fn main() -> io::Result<()> {

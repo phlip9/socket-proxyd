@@ -1,9 +1,9 @@
 //! Benchmark [`ProxyServer`] performance using iperf3 as load generator.
 
 use socket_proxyd::cli::{Args, Destination};
-use socket_proxyd::listener::Listener;
-use socket_proxyd::proxy::ProxyServerImpl;
-use socket_proxyd::{connection, logger};
+use socket_proxyd::poll::listener::Listener;
+use socket_proxyd::poll::proxy::ProxyServerImpl;
+use socket_proxyd::{logger, poll::connection};
 
 use mio::net::TcpListener;
 use std::io;

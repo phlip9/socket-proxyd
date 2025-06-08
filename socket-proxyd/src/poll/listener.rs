@@ -6,7 +6,7 @@ use mio::event;
 use mio::net::{TcpListener, UnixListener};
 use socket2::{Domain, Socket, Type};
 
-use crate::stream::Stream;
+use crate::poll::stream::Stream;
 
 /// A non-blocking [`mio`] [`TcpListener`] or [`UnixListener`]
 #[cfg_attr(test, derive(Debug))]
