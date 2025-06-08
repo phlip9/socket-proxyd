@@ -16,9 +16,10 @@ use std::time::Duration;
 struct BenchArgs {
     proxy_connections_max: u32,
     proxy_exit_idle_time: Option<Duration>,
-    client_test_time: Duration,
-    client_zerocopy: bool,
     client_num: u16,
+    client_test_time: Duration,
+    client_bidir: bool,
+    client_zerocopy: bool,
 }
 
 impl Default for BenchArgs {
@@ -26,9 +27,10 @@ impl Default for BenchArgs {
         Self {
             proxy_connections_max: 256,
             proxy_exit_idle_time: None,
-            client_test_time: Duration::from_secs(30),
-            client_zerocopy: true,
             client_num: 1,
+            client_test_time: Duration::from_secs(10),
+            client_bidir: true,
+            client_zerocopy: true,
         }
     }
 }
@@ -46,8 +48,10 @@ fn main() -> io::Result<()> {
 
     // Run the benchmark without proxy
     run_bench_no_proxy(&bench_args)?;
+
     // Run the benchmark with proxy (generic)
     run_bench_with_proxy::<connection::generic::State>(&bench_args, "generic")?;
+
     // Run the benchmark with proxy (splice)
     #[cfg(target_os = "linux")]
     run_bench_with_proxy::<connection::splice::State>(&bench_args, "splice")?;
@@ -95,6 +99,9 @@ fn start_iperf3_client(proxy_addr: SocketAddr, args: &BenchArgs) -> io::Result<C
         .arg(args.client_test_time.as_secs().to_string())
         .arg("--parallel")
         .arg(args.client_num.to_string());
+    if args.client_bidir {
+        cmd.arg("--bidir");
+    }
     if args.client_zerocopy {
         cmd.arg("--zerocopy");
     }
