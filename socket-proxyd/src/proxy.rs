@@ -159,7 +159,6 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
         })
     }
 
-    #[cfg(test)]
     fn is_idle(&self) -> bool {
         // Check if there are no active connections or pending connections
         self.connections.is_empty() && self.pending_connections.is_empty()
@@ -175,8 +174,7 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
         }
     }
 
-    #[cfg(test)]
-    fn run_until_idle(&mut self) -> io::Result<()> {
+    pub fn run_until_idle(&mut self) -> io::Result<()> {
         loop {
             self.turn(None)?;
             if self.is_idle() {

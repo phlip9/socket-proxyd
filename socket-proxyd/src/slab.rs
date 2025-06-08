@@ -22,7 +22,6 @@ impl<T> Slab<T> {
         }
     }
 
-    #[cfg(test)]
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.alloced.is_empty()
