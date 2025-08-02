@@ -15,6 +15,9 @@ log = { version = "0.4", features = ["release_max_level_info"] }
 mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
 socket2 = { version = "0.5", features = ["all"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = { version = "0.7", features = ["direct-syscall"] }
+
 [dev-dependencies]
 rand = { version = "0.9", default-features = false, features = ["small_rng"] }
 tempfile = "3"

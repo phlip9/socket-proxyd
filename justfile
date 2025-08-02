@@ -1,9 +1,9 @@
 alias w := watch-ci
 
-ci:
+ci *args:
     cargo fmt
     cargo clippy -q --all-targets
-    cargo test -q --lib --bin=socket-proxyd
+    cargo test -q --lib --bin=socket-proxyd {{ args }}
 
 watch-ci:
     cargo watch --shell "just ci"

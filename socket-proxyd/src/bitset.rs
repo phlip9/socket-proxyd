@@ -1,6 +1,6 @@
 /// A dense 2-level bitset that can track up to 4096 bits.
 ///
-/// ```
+/// ```not_rust
 /// Layer 1: 0--- ---- .. ----  1--- ---- .. ----
 /// Layer 0: 1110 1010 .. 0001  1111 1111 .. 1111
 /// ```
