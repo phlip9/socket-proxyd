@@ -36,7 +36,7 @@ impl Args {
         match Self::try_from_env() {
             Ok(config) => config,
             Err(err) => {
-                eprintln!("Error: {}", err);
+                eprintln!("Error: {err}");
                 std::process::exit(1);
             }
         }

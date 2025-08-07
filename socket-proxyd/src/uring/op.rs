@@ -1,5 +1,7 @@
 //! Track `io_uring` operations
 
+#![allow(dead_code)]
+
 #[cfg(test)]
 use std::fmt;
 use std::mem::{align_of, size_of};

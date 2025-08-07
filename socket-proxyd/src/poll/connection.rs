@@ -673,7 +673,7 @@ mod test {
                         drop(connection);
                         break;
                     }
-                    Poll::Ready(Err(e)) => panic!("Connection error: {}", e),
+                    Poll::Ready(Err(e)) => panic!("Connection error: {e}"),
                     Poll::Pending => (), // Still waiting for data
                 }
             }
@@ -699,9 +699,7 @@ mod test {
                 if event.token() == token && event.is_writable() {
                     match connect.poll() {
                         Poll::Ready(Ok(stream)) => return stream,
-                        Poll::Ready(Err(e)) => {
-                            panic!("Connection failed: {}", e)
-                        }
+                        Poll::Ready(Err(e)) => panic!("Connection failed: {e}"),
                         Poll::Pending => (),
                     }
                 }

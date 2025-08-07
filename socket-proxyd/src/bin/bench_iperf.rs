@@ -115,7 +115,7 @@ fn start_iperf3_client(
         .arg("--parallel")
         .arg(args.client_num.to_string());
     if let Some(mbps) = args.client_max_bitrate_mbps {
-        cmd.arg("--bitrate").arg(format!("{}M", mbps));
+        cmd.arg("--bitrate").arg(format!("{mbps}M"));
     }
     if args.client_bidir {
         cmd.arg("--bidir");

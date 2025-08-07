@@ -1,3 +1,6 @@
+#![allow(dead_code)]
+
+#[allow(unused_imports)]
 use std::os::fd::RawFd;
 
 // type IoSq<'a> = io_uring::SubmissionQueue<'a, Entry>;

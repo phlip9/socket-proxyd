@@ -615,7 +615,7 @@ mod test {
             .map(|i| {
                 let mut client = StdTcpStream::connect(proxy_addr).unwrap();
                 thread::spawn(move || {
-                    let test_data = format!("Client {}", i);
+                    let test_data = format!("Client {i}");
                     if client.write_all(test_data.as_bytes()).is_ok() {
                         let _ = client.shutdown(std::net::Shutdown::Write);
                         let mut response = Vec::new();

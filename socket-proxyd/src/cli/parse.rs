@@ -50,7 +50,7 @@ impl Args {
                     std::process::exit(0);
                 }
                 Short('V') | Long("version") => {
-                    println!("{}", PKG_ID);
+                    println!("{PKG_ID}");
                     std::process::exit(0);
                 }
                 Short('c') | Long("connections-max") => {
@@ -77,7 +77,7 @@ impl Args {
 }
 
 fn print_help() {
-    print!("{}", HELP);
+    print!("{HELP}");
 }
 
 impl Destination {

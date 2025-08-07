@@ -101,9 +101,7 @@ mod tests {
                             connected = true;
                             break 'out;
                         }
-                        Poll::Ready(Err(e)) => {
-                            panic!("Connection failed: {}", e)
-                        }
+                        Poll::Ready(Err(e)) => panic!("Connection failed: {e}"),
                         Poll::Pending => (),
                     }
                 }
