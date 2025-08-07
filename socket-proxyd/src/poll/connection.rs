@@ -40,10 +40,14 @@ pub trait ForwardingState: Sized {
     fn new() -> io::Result<Self>;
 
     /// Poll reading data from the source stream into internal buffers.
-    fn poll_read(&mut self, stream: &mut PollStream) -> Poll<io::Result<usize>>;
+    fn poll_read(&mut self, stream: &mut PollStream)
+    -> Poll<io::Result<usize>>;
 
     /// Poll writing data from internal buffers to the destination stream.
-    fn poll_write(&mut self, stream: &mut PollStream) -> Poll<io::Result<usize>>;
+    fn poll_write(
+        &mut self,
+        stream: &mut PollStream,
+    ) -> Poll<io::Result<usize>>;
 
     /// Returns true if the write side of this direction is closed.
     fn is_write_closed(&self) -> bool;
@@ -112,14 +116,22 @@ impl<S: ForwardingState> Connection<S> {
 
             // client -> server
             trace!("client -> server");
-            match Self::poll_direction(&mut self.client, &mut self.server, &mut self.c2s) {
+            match Self::poll_direction(
+                &mut self.client,
+                &mut self.server,
+                &mut self.c2s,
+            ) {
                 Ok(have_work) => maybe_have_work = have_work,
                 Err(e) => return Poll::Ready(Err(e)),
             }
 
             // server -> client
             trace!("server -> client");
-            match Self::poll_direction(&mut self.server, &mut self.client, &mut self.s2c) {
+            match Self::poll_direction(
+                &mut self.server,
+                &mut self.client,
+                &mut self.s2c,
+            ) {
                 Ok(have_work) => maybe_have_work |= have_work,
                 Err(e) => return Poll::Ready(Err(e)),
             }
@@ -223,7 +235,8 @@ pub mod splice {
     impl ForwardingState for State {
         fn new() -> io::Result<Self> {
             let (tx, rx) = pipe::new()?;
-            let buffer_max_size = set_and_get_pipe_buffer_size(&rx, super::BUFFER_SIZE)?;
+            let buffer_max_size =
+                set_and_get_pipe_buffer_size(&rx, super::BUFFER_SIZE)?;
 
             Ok(Self {
                 tx,
@@ -235,7 +248,10 @@ pub mod splice {
             })
         }
 
-        fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+        fn poll_read(
+            &mut self,
+            poll_stream: &mut PollStream,
+        ) -> Poll<io::Result<usize>> {
             let stream = &mut poll_stream.stream;
             let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.is_read_closed);
@@ -273,7 +289,10 @@ pub mod splice {
             }
         }
 
-        fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+        fn poll_write(
+            &mut self,
+            poll_stream: &mut PollStream,
+        ) -> Poll<io::Result<usize>> {
             let stream = &mut poll_stream.stream;
             let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.is_write_closed);
@@ -288,7 +307,9 @@ pub mod splice {
                 // The read side closed and we've finished flushing the buffer;
                 // time to shut down the write side.
                 if self.is_read_closed {
-                    trace!("write: buffer empty and read closed => write half-close");
+                    trace!(
+                        "write: buffer empty and read closed => write half-close"
+                    );
                     stream.shutdown(Shutdown::Write)?;
                     self.is_write_closed = true;
                     rdy.unset_writable();
@@ -330,11 +351,15 @@ pub mod splice {
     }
 
     /// Set the pipe buffer size and return the actual buffer size.
-    fn set_and_get_pipe_buffer_size(pipe_rx: &pipe::Receiver, size: usize) -> io::Result<usize> {
+    fn set_and_get_pipe_buffer_size(
+        pipe_rx: &pipe::Receiver,
+        size: usize,
+    ) -> io::Result<usize> {
         let fd = pipe_rx.as_raw_fd();
 
         // Set the pipe buffer size
-        let set_result = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, size as libc::c_int) };
+        let set_result =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, size as libc::c_int) };
         if set_result == -1 {
             return Err(io::Error::last_os_error());
         }
@@ -386,7 +411,10 @@ pub mod generic {
             })
         }
 
-        fn poll_read(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+        fn poll_read(
+            &mut self,
+            poll_stream: &mut PollStream,
+        ) -> Poll<io::Result<usize>> {
             let stream = &mut poll_stream.stream;
             let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.read_closed);
@@ -424,7 +452,10 @@ pub mod generic {
             }
         }
 
-        fn poll_write(&mut self, poll_stream: &mut PollStream) -> Poll<io::Result<usize>> {
+        fn poll_write(
+            &mut self,
+            poll_stream: &mut PollStream,
+        ) -> Poll<io::Result<usize>> {
             let stream = &mut poll_stream.stream;
             let rdy = &mut poll_stream.rdy;
             debug_assert!(!self.write_closed);
@@ -441,7 +472,9 @@ pub mod generic {
                 // The read side closed and we've finished flushing the buffer;
                 // time to shut down the write side.
                 if self.read_closed {
-                    trace!("write: buffer empty and read closed => write half-close");
+                    trace!(
+                        "write: buffer empty and read closed => write half-close"
+                    );
                     stream.shutdown(Shutdown::Write)?;
                     self.write_closed = true;
                     rdy.unset_writable();
@@ -500,7 +533,8 @@ mod test {
     use rand::rngs::SmallRng;
     use std::io::{Read, Write};
     use std::net::{
-        Ipv6Addr, Shutdown, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream,
+        Ipv6Addr, Shutdown, SocketAddr, TcpListener as StdTcpListener,
+        TcpStream as StdTcpStream,
     };
     use std::thread;
     use std::time::Duration;
@@ -533,11 +567,13 @@ mod test {
 
         // Setup listeners
         let proxy_listener =
-            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
 
         let server_listener =
-            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let server_addr = server_listener.local_addr().unwrap();
 
         // Echo server thread
@@ -583,10 +619,13 @@ mod test {
         client.set_nonblocking(true).unwrap();
         let client_sock = Stream::Tcp(TcpStream::from_std(client));
 
-        let dst = ResolvedDestination::SocketAddrs(vec![server_addr].into_boxed_slice());
+        let dst = ResolvedDestination::SocketAddrs(
+            vec![server_addr].into_boxed_slice(),
+        );
         let server_sock = connect(&mut poll, connect_token, &dst);
 
-        let mut connection = Connection::<S>::new(client_sock, server_sock).unwrap();
+        let mut connection =
+            Connection::<S>::new(client_sock, server_sock).unwrap();
         poll.registry()
             .register(
                 &mut connection.client.stream,
@@ -623,7 +662,9 @@ mod test {
                 }
             }
 
-            trace!("event: client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}");
+            trace!(
+                "event: client_rdy: {client_rdy:?}, server_rdy: {server_rdy:?}"
+            );
 
             if !client_rdy.is_empty() || !server_rdy.is_empty() {
                 match connection.poll_with_rdy(client_rdy, server_rdy) {
@@ -642,7 +683,11 @@ mod test {
         client_thread.join().unwrap();
     }
 
-    fn connect(poll: &mut mio::Poll, token: Token, dst: &ResolvedDestination) -> Stream {
+    fn connect(
+        poll: &mut mio::Poll,
+        token: Token,
+        dst: &ResolvedDestination,
+    ) -> Stream {
         let mut connect = Connect::new(dst).unwrap();
         connect.register(poll.registry(), token).unwrap();
         let mut events = mio::Events::with_capacity(1);
@@ -654,7 +699,9 @@ mod test {
                 if event.token() == token && event.is_writable() {
                     match connect.poll() {
                         Poll::Ready(Ok(stream)) => return stream,
-                        Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                        Poll::Ready(Err(e)) => {
+                            panic!("Connection failed: {}", e)
+                        }
                         Poll::Pending => (),
                     }
                 }

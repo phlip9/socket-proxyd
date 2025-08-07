@@ -25,7 +25,8 @@ const MAX_LISTENERS: usize = 16;
 const MAX_PENDING_CONNECTIONS: usize = slab::MAX_SIZE;
 const MAX_CONNECTIONS: usize = slab::MAX_SIZE;
 
-const MAX_TOKENS: usize = MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS * 2;
+const MAX_TOKENS: usize =
+    MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS * 2;
 
 pub type ProxyServer = ProxyServerImpl<connection::State>;
 pub type ProxyServerGeneric = ProxyServerImpl<connection::generic::State>;
@@ -120,7 +121,11 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
             .map(|(idx, res)| {
                 res.and_then(|mut listener| {
                     let idx = ListenerIdx(idx as u16);
-                    listener.register(poll.registry(), idx.token(), Interest::READABLE)?;
+                    listener.register(
+                        poll.registry(),
+                        idx.token(),
+                        Interest::READABLE,
+                    )?;
                     Ok(listener)
                 })
             })
@@ -211,7 +216,9 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
                     self.handle_listener_event(idx, rdy);
                     Ok(())
                 }
-                Idx::PendingConnection(idx) => self.handle_pending_connection_event(idx, rdy),
+                Idx::PendingConnection(idx) => {
+                    self.handle_pending_connection_event(idx, rdy)
+                }
                 Idx::ClientConnection(idx) => {
                     if let Some(conn) = self.connections.get_mut(idx.0 as u32) {
                         conn.add_client_rdy(rdy);
@@ -254,8 +261,11 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
             return;
         }
 
-        while let Poll::Ready(res) = self.listeners[idx.0 as usize].poll_accept() {
-            if let Err(err) = res.and_then(|client| self.handle_accept(client)) {
+        while let Poll::Ready(res) =
+            self.listeners[idx.0 as usize].poll_accept()
+        {
+            if let Err(err) = res.and_then(|client| self.handle_accept(client))
+            {
                 error!("Failed to accept client connection: {err}");
             }
         }
@@ -273,9 +283,11 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
         }
 
         let connect =
-            Connect::new(&self.config.destination).map(|server_connect| ServerConnect {
-                client,
-                server_connect,
+            Connect::new(&self.config.destination).map(|server_connect| {
+                ServerConnect {
+                    client,
+                    server_connect,
+                }
             })?;
 
         let (idx, connect) = self.pending_connections.insert(connect).unwrap();
@@ -303,17 +315,19 @@ impl<S: ForwardingState> ProxyServerImpl<S> {
 
         match connect.server_connect.poll() {
             Poll::Ready(Ok(server)) => {
-                let connect = self.pending_connections.remove(idx.0 as u32).unwrap();
+                let connect =
+                    self.pending_connections.remove(idx.0 as u32).unwrap();
                 let connection = Connection::new(connect.client, server)?;
-                let (idx, connection) = match self.connections.insert(connection) {
-                    Some((idx, connection)) => (idx, connection),
-                    None => {
-                        return Err(io::Error::new(
-                            ErrorKind::QuotaExceeded,
-                            "Too many active connections: shedding load",
-                        ));
-                    }
-                };
+                let (idx, connection) =
+                    match self.connections.insert(connection) {
+                        Some((idx, connection)) => (idx, connection),
+                        None => {
+                            return Err(io::Error::new(
+                                ErrorKind::QuotaExceeded,
+                                "Too many active connections: shedding load",
+                            ));
+                        }
+                    };
                 let idx = ConnectionIdx(idx as u16);
                 if let Err(err) = Self::handle_server_connected(
                     &self.poll,
@@ -375,14 +389,21 @@ impl Idx {
         if token < MAX_LISTENERS {
             Idx::Listener(ListenerIdx(token as u16))
         } else if token < MAX_LISTENERS + MAX_PENDING_CONNECTIONS {
-            Idx::PendingConnection(PendingConnectionIdx((token - MAX_LISTENERS) as u16))
-        } else if token < MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS {
+            Idx::PendingConnection(PendingConnectionIdx(
+                (token - MAX_LISTENERS) as u16,
+            ))
+        } else if token
+            < MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS
+        {
             Idx::ClientConnection(ConnectionIdx(
                 (token - (MAX_LISTENERS + MAX_PENDING_CONNECTIONS)) as u16,
             ))
         } else if token < MAX_TOKENS {
             Idx::ServerConnection(ConnectionIdx(
-                (token - (MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS)) as u16,
+                (token
+                    - (MAX_LISTENERS
+                        + MAX_PENDING_CONNECTIONS
+                        + MAX_CONNECTIONS)) as u16,
             ))
         } else {
             panic!("Invalid token");
@@ -413,7 +434,12 @@ impl ConnectionIdx {
     }
 
     const fn server_token(self) -> Token {
-        Token(MAX_LISTENERS + MAX_PENDING_CONNECTIONS + MAX_CONNECTIONS + self.0 as usize)
+        Token(
+            MAX_LISTENERS
+                + MAX_PENDING_CONNECTIONS
+                + MAX_CONNECTIONS
+                + self.0 as usize,
+        )
     }
 }
 
@@ -429,7 +455,8 @@ impl ResolvedDestination {
             Destination::UnixSocketAbstract(name) => {
                 #[cfg(target_os = "linux")]
                 {
-                    let addr = unix::net::SocketAddr::from_abstract_name(&name)?;
+                    let addr =
+                        unix::net::SocketAddr::from_abstract_name(&name)?;
                     Ok(Self::UnixSocketAddr(addr))
                 }
                 #[cfg(not(target_os = "linux"))]
@@ -440,7 +467,9 @@ impl ResolvedDestination {
                     ))
                 }
             }
-            Destination::SocketAddr(addr) => Ok(Self::SocketAddrs(slice::from_ref(&addr).into())),
+            Destination::SocketAddr(addr) => {
+                Ok(Self::SocketAddrs(slice::from_ref(&addr).into()))
+            }
             Destination::HostnamePort { hostname, port } => {
                 let host_port = (hostname.as_ref(), port);
                 let addrs = host_port.to_socket_addrs()?.collect();
@@ -460,7 +489,8 @@ mod test {
     use std::io::{Read, Write};
     use std::iter;
     use std::net::{
-        Ipv6Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream,
+        Ipv6Addr, SocketAddr, TcpListener as StdTcpListener,
+        TcpStream as StdTcpStream,
     };
     use std::thread;
 
@@ -481,7 +511,8 @@ mod test {
 
         // Setup: Create a test echo server
         let echo_server_listener =
-            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let echo_server_addr = echo_server_listener.local_addr().unwrap();
         let echo_server_thread = thread::spawn(move || {
             let (mut stream, _) = echo_server_listener.accept().unwrap();
@@ -496,7 +527,9 @@ mod test {
         });
 
         // Setup proxy server
-        let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let proxy_listener =
+            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
         let args = Args {
             destination: Destination::SocketAddr(echo_server_addr),
@@ -544,7 +577,8 @@ mod test {
 
         // Echo server that accepts multiple connections
         let echo_server_listener =
-            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            StdTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let echo_server_addr = echo_server_listener.local_addr().unwrap();
         let _echo_server_thread = thread::spawn(move || {
             // TODO(phlip9): ensure echo server cleans up
@@ -564,7 +598,9 @@ mod test {
         });
 
         // Setup proxy with very low connection limit
-        let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let proxy_listener =
+            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
         let args = Args {
             destination: Destination::SocketAddr(echo_server_addr),
@@ -622,7 +658,10 @@ mod test {
         }
         for i in 0..MAX_PENDING_CONNECTIONS {
             let idx = PendingConnectionIdx(i as u16);
-            assert_eq!(Idx::PendingConnection(idx), Idx::from_token(idx.token()));
+            assert_eq!(
+                Idx::PendingConnection(idx),
+                Idx::from_token(idx.token())
+            );
         }
         for i in 0..MAX_CONNECTIONS {
             let idx = ConnectionIdx(i as u16);

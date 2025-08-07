@@ -51,7 +51,9 @@ impl Listener {
             };
             match res {
                 Ok(stream) => return Poll::Ready(Ok(stream)),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Poll::Pending;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Poll::Ready(Err(e)),
             }
@@ -97,8 +99,12 @@ impl event::Source for Listener {
         interests: mio::Interest,
     ) -> io::Result<()> {
         match self {
-            Listener::Tcp(listener) => listener.register(registry, token, interests),
-            Listener::Unix(listener) => listener.register(registry, token, interests),
+            Listener::Tcp(listener) => {
+                listener.register(registry, token, interests)
+            }
+            Listener::Unix(listener) => {
+                listener.register(registry, token, interests)
+            }
         }
     }
 
@@ -109,8 +115,12 @@ impl event::Source for Listener {
         interests: mio::Interest,
     ) -> io::Result<()> {
         match self {
-            Listener::Tcp(listener) => listener.reregister(registry, token, interests),
-            Listener::Unix(listener) => listener.reregister(registry, token, interests),
+            Listener::Tcp(listener) => {
+                listener.reregister(registry, token, interests)
+            }
+            Listener::Unix(listener) => {
+                listener.reregister(registry, token, interests)
+            }
         }
     }
 

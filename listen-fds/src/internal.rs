@@ -117,7 +117,9 @@ impl ListenFds {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn launchd_raw_fd_iter(&self) -> vec::IntoIter<io::Result<ListenRawFd<'_>>> {
+    pub(crate) fn launchd_raw_fd_iter(
+        &self,
+    ) -> vec::IntoIter<io::Result<ListenRawFd<'_>>> {
         use crate::launchd;
         let mut fds = Vec::with_capacity(self.fd_count.to_usize());
         let fd_names = self.fd_names.as_deref().unwrap_or(&[]);
@@ -204,8 +206,8 @@ impl Envs {
                 })
             })
             .transpose()?;
-        let fd_names =
-            env::var_os("LISTEN_FDNAMES").map(|s| s.into_encoded_bytes().into_boxed_slice());
+        let fd_names = env::var_os("LISTEN_FDNAMES")
+            .map(|s| s.into_encoded_bytes().into_boxed_slice());
 
         if fd_count.is_none() && fd_names.is_none() {
             return Ok(Envs::empty());
@@ -228,7 +230,10 @@ impl Envs {
             .as_deref()
             .map(|s| {
                 u32::from_str(s).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "LISTEN_PID must be a valid PID")
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "LISTEN_PID must be a valid PID",
+                    )
                 })
             })
             .transpose()?;
@@ -287,7 +292,9 @@ impl<'a> ListenRawFd<'a> {
 
         // Set close-on-exec if not already set
         if (flags & libc::FD_CLOEXEC) == 0 {
-            let rv = unsafe { libc::fcntl(self.fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+            let rv = unsafe {
+                libc::fcntl(self.fd, libc::F_SETFD, flags | libc::FD_CLOEXEC)
+            };
             if rv == -1 {
                 return Err(io::Error::last_os_error());
             }

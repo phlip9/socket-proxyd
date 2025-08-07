@@ -72,7 +72,10 @@ impl Stream {
         SockRef::from(self)
     }
 
-    pub fn read_into_vec_capacity(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+    pub fn read_into_vec_capacity(
+        &mut self,
+        buf: &mut Vec<u8>,
+    ) -> io::Result<usize> {
         let sock = self.as_sockref();
         let buf_len = buf.len();
         loop {
@@ -98,7 +101,11 @@ impl Stream {
     /// `splice`.
     ///
     /// Visually: `self -> (splice) -> pipe.tx`
-    pub fn read_into_pipe(&mut self, tx: &mut pipe::Sender, len: usize) -> io::Result<usize> {
+    pub fn read_into_pipe(
+        &mut self,
+        tx: &mut pipe::Sender,
+        len: usize,
+    ) -> io::Result<usize> {
         Self::splice(self.as_fd(), tx.as_fd(), len)
     }
 
@@ -106,11 +113,19 @@ impl Stream {
     /// `splice`.
     ///
     /// Visually: `pipe.rx -> (splice) -> self`
-    pub fn write_from_pipe(&mut self, rx: &mut pipe::Receiver, len: usize) -> io::Result<usize> {
+    pub fn write_from_pipe(
+        &mut self,
+        rx: &mut pipe::Receiver,
+        len: usize,
+    ) -> io::Result<usize> {
         Self::splice(rx.as_fd(), self.as_fd(), len)
     }
 
-    fn splice(src: BorrowedFd, dst: BorrowedFd, len: usize) -> io::Result<usize> {
+    fn splice(
+        src: BorrowedFd,
+        dst: BorrowedFd,
+        len: usize,
+    ) -> io::Result<usize> {
         let res = unsafe {
             libc::splice(
                 src.as_raw_fd(),
@@ -179,8 +194,12 @@ impl event::Source for Stream {
         interests: Interest,
     ) -> io::Result<()> {
         match self {
-            Stream::Tcp(stream) => stream.reregister(registry, token, interests),
-            Stream::Unix(stream) => stream.reregister(registry, token, interests),
+            Stream::Tcp(stream) => {
+                stream.reregister(registry, token, interests)
+            }
+            Stream::Unix(stream) => {
+                stream.reregister(registry, token, interests)
+            }
         }
     }
 
@@ -412,7 +431,8 @@ mod tests {
         let mut rng = SmallRng::seed_from_u64(202506011309);
         loop {
             if let Some(tx) = &mut maybe_tx {
-                let read_len = poll_fn(|| server.read_into_pipe(tx, 4 << 10)).unwrap();
+                let read_len =
+                    poll_fn(|| server.read_into_pipe(tx, 4 << 10)).unwrap();
                 trace!("server: read_into_pipe: {read_len}");
                 total_read_len += read_len;
                 if read_len == 0 {
@@ -424,7 +444,8 @@ mod tests {
                 thread::yield_now();
             }
 
-            let write_len = poll_fn(|| server.write_from_pipe(&mut rx, 4 << 10)).unwrap();
+            let write_len =
+                poll_fn(|| server.write_from_pipe(&mut rx, 4 << 10)).unwrap();
             trace!("server: write_into_pipe: {write_len}");
             total_write_len += write_len;
             if write_len == 0 {

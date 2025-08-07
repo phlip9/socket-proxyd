@@ -85,7 +85,10 @@ mod tests {
             parse_time_span("10second").unwrap(),
             Duration::from_secs(10)
         );
-        assert_eq!(parse_time_span("2seconds").unwrap(), Duration::from_secs(2));
+        assert_eq!(
+            parse_time_span("2seconds").unwrap(),
+            Duration::from_secs(2)
+        );
 
         assert_eq!(parse_time_span("1m").unwrap(), Duration::from_secs(60));
         assert_eq!(parse_time_span("3min").unwrap(), Duration::from_secs(180));
@@ -159,7 +162,10 @@ mod tests {
     #[test]
     fn test_parse_time_span_zero_values() {
         assert_eq!(parse_time_span("0s 1m").unwrap(), Duration::from_secs(60));
-        assert_eq!(parse_time_span("1h 0m").unwrap(), Duration::from_secs(3600));
+        assert_eq!(
+            parse_time_span("1h 0m").unwrap(),
+            Duration::from_secs(3600)
+        );
     }
 
     #[test]
@@ -197,7 +203,9 @@ mod tests {
         assert!(parse_time_span(&format!("{}h", u64::MAX / 3600 + 1)).is_err());
         // days
         assert!(parse_time_span(&format!("{}d", u64::MAX / 86400)).is_ok());
-        assert!(parse_time_span(&format!("{}d", u64::MAX / 86400 + 1)).is_err());
+        assert!(
+            parse_time_span(&format!("{}d", u64::MAX / 86400 + 1)).is_err()
+        );
     }
 
     #[test]

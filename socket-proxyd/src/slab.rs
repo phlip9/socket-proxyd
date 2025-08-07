@@ -70,7 +70,9 @@ impl<T> Slab<T> {
         match self.alloced.alloc() {
             Some(idx) => {
                 // SAFETY: alloc => idx is inbounds.
-                let value = unsafe { self.data.get_unchecked_mut(idx as usize).write(value) };
+                let value = unsafe {
+                    self.data.get_unchecked_mut(idx as usize).write(value)
+                };
                 Some((idx, value))
             }
             None => None,
@@ -81,7 +83,9 @@ impl<T> Slab<T> {
         if self.alloced.free(idx) {
             // SAFETY: successful free => idx is inbounds, allocated, and
             // initialized.
-            unsafe { Some(self.data.get_unchecked(idx as usize).assume_init_read()) }
+            unsafe {
+                Some(self.data.get_unchecked(idx as usize).assume_init_read())
+            }
         } else {
             None
         }

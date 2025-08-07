@@ -53,7 +53,8 @@ impl BitSet {
 
     #[cfg(test)]
     fn assert_invariants(&self) {
-        let l0_count = self.l0.iter().map(|&chunk| chunk.count_ones()).sum::<u32>();
+        let l0_count =
+            self.l0.iter().map(|&chunk| chunk.count_ones()).sum::<u32>();
         debug_assert_eq!(l0_count as usize, self.len);
 
         if self.is_empty() {

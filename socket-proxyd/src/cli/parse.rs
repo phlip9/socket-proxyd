@@ -33,7 +33,8 @@ socket-proxyd [OPTIONS...] UNIX-DOMAIN-SOCKET-PATH
 "#;
 
 /// Ex: `socket-proxyd v1.2.3`
-const PKG_ID: &str = concat!(env!("CARGO_PKG_NAME"), " v", env!("CARGO_PKG_VERSION"));
+const PKG_ID: &str =
+    concat!(env!("CARGO_PKG_NAME"), " v", env!("CARGO_PKG_VERSION"));
 
 impl Args {
     pub(crate) fn try_from_env() -> Result<Self, lexopt::Error> {
@@ -90,10 +91,12 @@ impl Destination {
 
         // If it contains a colon, it must be a network address (SocketAddr or HostnamePort)
         if value_bytes.contains(&b':') {
-            let value_str = value.to_str().ok_or_else(|| lexopt::Error::ParsingFailed {
-                value: "destination".to_owned(),
-                error: "network address destination must be valid UTF-8".into(),
-            })?;
+            let value_str =
+                value.to_str().ok_or_else(|| lexopt::Error::ParsingFailed {
+                    value: "destination".to_owned(),
+                    error: "network address destination must be valid UTF-8"
+                        .into(),
+                })?;
 
             // Try parsing as a socket address first (IPv4:PORT or IPv6:PORT)
             if let Ok(socket_addr) = SocketAddr::from_str(value_str) {
@@ -102,9 +105,11 @@ impl Destination {
 
             // Try to parse the port
             let (hostname, port_str) = value_str.rsplit_once(':').unwrap();
-            let port = u16::from_str(port_str).map_err(|_| lexopt::Error::ParsingFailed {
-                value: "destination".to_owned(),
-                error: "invalid network address port".into(),
+            let port = u16::from_str(port_str).map_err(|_| {
+                lexopt::Error::ParsingFailed {
+                    value: "destination".to_owned(),
+                    error: "invalid network address port".into(),
+                }
             })?;
 
             return Ok(Destination::HostnamePort {
@@ -138,7 +143,9 @@ mod tests {
     use super::*;
 
     #[cfg(test)]
-    fn parse_destination_str(value: &str) -> Result<Destination, lexopt::Error> {
+    fn parse_destination_str(
+        value: &str,
+    ) -> Result<Destination, lexopt::Error> {
         Destination::parse(OsStr::new(value))
     }
 
@@ -202,7 +209,9 @@ mod tests {
         );
         assert_eq!(
             parse_destination_str("./relative/path.socket").unwrap(),
-            Destination::UnixSocketPath(Path::new("./relative/path.socket").into())
+            Destination::UnixSocketPath(
+                Path::new("./relative/path.socket").into()
+            )
         );
     }
 
@@ -225,7 +234,9 @@ mod tests {
     #[test]
     fn test_parse_destination_invalid_network_addresses() {
         // String with colon but invalid port should be an error
-        assert!(parse_destination_str("path:with:colons:invalid_port").is_err());
+        assert!(
+            parse_destination_str("path:with:colons:invalid_port").is_err()
+        );
 
         // Port number too large should be an error
         assert!(parse_destination_str("example.com:99999").is_err());

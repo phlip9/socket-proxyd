@@ -99,7 +99,10 @@ fn start_iperf3_server() -> io::Result<Child> {
         .spawn()
 }
 
-fn start_iperf3_client(proxy_addr: SocketAddr, args: &BenchArgs) -> io::Result<Child> {
+fn start_iperf3_client(
+    proxy_addr: SocketAddr,
+    args: &BenchArgs,
+) -> io::Result<Child> {
     let mut cmd = Command::new("iperf3");
     cmd.stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -142,19 +145,27 @@ fn run_bench_with_proxy<S: connection::ForwardingState>(
     bench_args: &BenchArgs,
     kind: &str,
 ) -> io::Result<()> {
-    eprintln!("\n### Benchmark: iperf3 client -> socket-proxyd ({kind}) -> iperf3 server");
+    eprintln!(
+        "\n### Benchmark: iperf3 client -> socket-proxyd ({kind}) -> iperf3 server"
+    );
 
     // Setup proxy server
-    let proxy_dest = Destination::SocketAddr(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 5201));
-    let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))?;
+    let proxy_dest = Destination::SocketAddr(SocketAddr::new(
+        Ipv6Addr::LOCALHOST.into(),
+        5201,
+    ));
+    let proxy_listener =
+        TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))?;
     let proxy_addr = proxy_listener.local_addr()?;
     let args = Args {
         destination: proxy_dest,
         connections_max: bench_args.proxy_connections_max,
         exit_idle_time: bench_args.proxy_exit_idle_time,
     };
-    let mut proxy_server =
-        ProxyServerImpl::<S>::new(args, iter::once(Ok(Listener::Tcp(proxy_listener))))?;
+    let mut proxy_server = ProxyServerImpl::<S>::new(
+        args,
+        iter::once(Ok(Listener::Tcp(proxy_listener))),
+    )?;
 
     // Start the iperf3 client
     let mut iperf3_client = start_iperf3_client(proxy_addr, bench_args)?;

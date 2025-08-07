@@ -13,8 +13,11 @@ use std::{
 type size_t = usize;
 
 unsafe extern "C" {
-    fn launch_activate_socket(name: *const c_char, fds: *mut *mut c_int, cnt: *mut size_t)
-    -> c_int;
+    fn launch_activate_socket(
+        name: *const c_char,
+        fds: *mut *mut c_int,
+        cnt: *mut size_t,
+    ) -> c_int;
 }
 
 pub fn activate_socket(name: &[u8]) -> io::Result<Fds> {
@@ -27,7 +30,8 @@ pub fn activate_socket(name: &[u8]) -> io::Result<Fds> {
     let mut fds: *mut c_int = std::ptr::null_mut();
     let mut cnt: size_t = 0;
 
-    let err = unsafe { launch_activate_socket(c_name.as_ptr(), &mut fds, &mut cnt) };
+    let err =
+        unsafe { launch_activate_socket(c_name.as_ptr(), &mut fds, &mut cnt) };
     if err != 0 {
         return Err(io::Error::from_raw_os_error(err));
     }

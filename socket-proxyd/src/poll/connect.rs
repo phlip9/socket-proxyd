@@ -23,7 +23,10 @@ impl Connect {
                 // TODO(phlip9): TCP connect will need its own state machine
                 // to handle retrying other addresses
                 let addr = addrs.first().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "No addresses to connect to")
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "No addresses to connect to",
+                    )
                 })?;
                 TcpStream::connect(*addr).map(|socket| Self {
                     socket: Some(Stream::Tcp(socket)),
@@ -37,9 +40,17 @@ impl Connect {
         }
     }
 
-    pub(crate) fn register(&mut self, registry: &Registry, token: Token) -> io::Result<()> {
+    pub(crate) fn register(
+        &mut self,
+        registry: &Registry,
+        token: Token,
+    ) -> io::Result<()> {
         if let Some(socket) = self.socket.as_mut() {
-            socket.register(registry, token, Interest::READABLE | Interest::WRITABLE)
+            socket.register(
+                registry,
+                token,
+                Interest::READABLE | Interest::WRITABLE,
+            )
         } else {
             Ok(())
         }
@@ -90,7 +101,9 @@ mod tests {
                             connected = true;
                             break 'out;
                         }
-                        Poll::Ready(Err(e)) => panic!("Connection failed: {}", e),
+                        Poll::Ready(Err(e)) => {
+                            panic!("Connection failed: {}", e)
+                        }
                         Poll::Pending => (),
                     }
                 }
@@ -110,7 +123,8 @@ mod tests {
         let addr = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
         let listener = StdTcpListener::bind(addr).unwrap();
         let addr = listener.local_addr().unwrap();
-        let destination = ResolvedDestination::SocketAddrs(vec![addr].into_boxed_slice());
+        let destination =
+            ResolvedDestination::SocketAddrs(vec![addr].into_boxed_slice());
         let acceptor = thread::spawn(move || {
             // Accept a connection
             let (_stream, _) = listener.accept().unwrap();
@@ -136,7 +150,8 @@ mod tests {
         let temp_dir = tempdir().unwrap();
         let socket_path = temp_dir.path().join("test.sock");
         let unix_addr = UnixSocketAddr::from_pathname(&socket_path).unwrap();
-        let destination = ResolvedDestination::UnixSocketAddr(unix_addr.clone());
+        let destination =
+            ResolvedDestination::UnixSocketAddr(unix_addr.clone());
 
         // Unix socket connect-before-bind should fail immediately
         Connect::new(&destination).unwrap_err();

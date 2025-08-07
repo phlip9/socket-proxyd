@@ -74,7 +74,8 @@ mod test {
     #[test]
     fn test_basic_connection() {
         let echo_server_listener =
-            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let echo_server_addr = echo_server_listener.local_addr().unwrap();
         let echo_server = thread::spawn(move || {
             let (mut stream, _) = echo_server_listener.accept().unwrap();
@@ -127,9 +128,10 @@ mod test {
         // `send`
         let user_data = UserData::new(cid, opcode::Send::CODE, fd);
         let send_buf = b"Hello, world!";
-        let sqe = opcode::Send::new(Fd(fd), send_buf.as_ptr(), send_buf.len() as u32)
-            .build()
-            .user_data(user_data.to_u64());
+        let sqe =
+            opcode::Send::new(Fd(fd), send_buf.as_ptr(), send_buf.len() as u32)
+                .build()
+                .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
         sq.sync();
 
@@ -142,9 +144,13 @@ mod test {
         // `recv`
         let user_data = UserData::new(cid, opcode::Recv::CODE, fd);
         let mut recv_buf = [0u8; 1024];
-        let sqe = opcode::Recv::new(Fd(fd), recv_buf.as_mut_ptr(), recv_buf.len() as u32)
-            .build()
-            .user_data(user_data.to_u64());
+        let sqe = opcode::Recv::new(
+            Fd(fd),
+            recv_buf.as_mut_ptr(),
+            recv_buf.len() as u32,
+        )
+        .build()
+        .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
         sq.sync();
 
@@ -176,7 +182,8 @@ mod test {
     #[test]
     fn test_basic_batching() {
         let server_listener =
-            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let server_addr = server_listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = server_listener.accept().unwrap();
@@ -187,11 +194,12 @@ mod test {
         });
 
         let cid = 1;
-        let mut ring: IoUring<squeue::Entry, cqueue::Entry> = IoUring::builder()
-            .setup_defer_taskrun()
-            .setup_single_issuer()
-            .build(8)
-            .unwrap();
+        let mut ring: IoUring<squeue::Entry, cqueue::Entry> =
+            IoUring::builder()
+                .setup_defer_taskrun()
+                .setup_single_issuer()
+                .build(8)
+                .unwrap();
         let (submitter, mut sq, mut cq) = ring.split();
 
         let nfds = 2;
@@ -199,7 +207,8 @@ mod test {
 
         // (1/5) `socket` (direct)
         let sock_fd = Fixed(0);
-        let user_data = UserData::new(cid, opcode::Socket::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Socket::CODE, sock_fd.0 as i32);
         let sqe = opcode::Socket::new(
             socket2::Domain::IPV6.into(),
             socket2::Type::STREAM.into(),
@@ -215,7 +224,8 @@ mod test {
 
         // (2/5) `connect`
         let addr = SockAddr::from(server_addr);
-        let user_data = UserData::new(cid, opcode::Connect::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Connect::CODE, sock_fd.0 as i32);
         let sqe = opcode::Connect::new(sock_fd, addr.as_ptr(), addr.len())
             .build()
             .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
@@ -223,28 +233,39 @@ mod test {
         unsafe { sq.push(&sqe).unwrap() };
 
         // (3/5) `send` "Hello"
-        let user_data = UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
         let send_buf = b"Hello";
-        let sqe = opcode::Send::new(sock_fd, send_buf.as_ptr(), send_buf.len() as u32)
-            .flags(libc::MSG_WAITALL)
-            .build()
-            .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
-            .user_data(user_data.to_u64());
+        let sqe = opcode::Send::new(
+            sock_fd,
+            send_buf.as_ptr(),
+            send_buf.len() as u32,
+        )
+        .flags(libc::MSG_WAITALL)
+        .build()
+        .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
+        .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
 
         // (4/5) `send` ", world!"
-        let user_data = UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
         let send_buf = b", world!";
         // let sqe = opcode::Send::new(Fixed(123), send_buf.as_ptr(), send_buf.len() as u32)
-        let sqe = opcode::Send::new(sock_fd, send_buf.as_ptr(), send_buf.len() as u32)
-            .flags(libc::MSG_WAITALL)
-            .build()
-            .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
-            .user_data(user_data.to_u64());
+        let sqe = opcode::Send::new(
+            sock_fd,
+            send_buf.as_ptr(),
+            send_buf.len() as u32,
+        )
+        .flags(libc::MSG_WAITALL)
+        .build()
+        .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
+        .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
 
         // (5/5) `close`
-        let user_data = UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
         let sqe = opcode::Close::new(sock_fd)
             .build()
             .user_data(user_data.to_u64());
@@ -325,7 +346,8 @@ mod test {
     #[test]
     fn test_basic_zero_copy() {
         let server_listener =
-            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+            TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
+                .unwrap();
         let server_addr = server_listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = server_listener.accept().unwrap();
@@ -336,11 +358,12 @@ mod test {
         });
 
         let cid = 1;
-        let mut ring: IoUring<squeue::Entry, cqueue::Entry> = IoUring::builder()
-            .setup_defer_taskrun()
-            .setup_single_issuer()
-            .build(8)
-            .unwrap();
+        let mut ring: IoUring<squeue::Entry, cqueue::Entry> =
+            IoUring::builder()
+                .setup_defer_taskrun()
+                .setup_single_issuer()
+                .build(8)
+                .unwrap();
         let (submitter, mut sq, mut cq) = ring.split();
 
         let nfds = 2;
@@ -348,7 +371,8 @@ mod test {
 
         // (1/5) `socket` (direct)
         let sock_fd = Fixed(0);
-        let user_data = UserData::new(cid, opcode::Socket::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Socket::CODE, sock_fd.0 as i32);
         let sqe = opcode::Socket::new(
             socket2::Domain::IPV6.into(),
             socket2::Type::STREAM.into(),
@@ -364,7 +388,8 @@ mod test {
 
         // (2/5) `connect`
         let addr = SockAddr::from(server_addr);
-        let user_data = UserData::new(cid, opcode::Connect::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Connect::CODE, sock_fd.0 as i32);
         let sqe = opcode::Connect::new(sock_fd, addr.as_ptr(), addr.len())
             .build()
             .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
@@ -372,28 +397,39 @@ mod test {
         unsafe { sq.push(&sqe).unwrap() };
 
         // (3/5) `send` "Hello"
-        let user_data = UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
         let send_buf = b"Hello";
-        let sqe = opcode::Send::new(sock_fd, send_buf.as_ptr(), send_buf.len() as u32)
-            .flags(libc::MSG_WAITALL)
-            .build()
-            .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
-            .user_data(user_data.to_u64());
+        let sqe = opcode::Send::new(
+            sock_fd,
+            send_buf.as_ptr(),
+            send_buf.len() as u32,
+        )
+        .flags(libc::MSG_WAITALL)
+        .build()
+        .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
+        .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
 
         // (4/5) `send` ", world!"
-        let user_data = UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
         let send_buf = b", world!";
         // let sqe = opcode::Send::new(Fixed(123), send_buf.as_ptr(), send_buf.len() as u32)
-        let sqe = opcode::Send::new(sock_fd, send_buf.as_ptr(), send_buf.len() as u32)
-            .flags(libc::MSG_WAITALL)
-            .build()
-            .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
-            .user_data(user_data.to_u64());
+        let sqe = opcode::Send::new(
+            sock_fd,
+            send_buf.as_ptr(),
+            send_buf.len() as u32,
+        )
+        .flags(libc::MSG_WAITALL)
+        .build()
+        .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
+        .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
 
         // (5/5) `close`
-        let user_data = UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
+        let user_data =
+            UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
         let sqe = opcode::Close::new(sock_fd)
             .build()
             .user_data(user_data.to_u64());
