@@ -193,7 +193,7 @@ impl Drop for IouBufRing {
     }
 }
 
-fn pagesize() -> usize {
+pub(crate) fn pagesize() -> usize {
     static PAGESIZE: AtomicUsize = AtomicUsize::new(0);
 
     match PAGESIZE.load(Ordering::Relaxed) {
@@ -262,7 +262,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn test_buf_ring_setup_teardown() {
+    fn test_buf_ring() {
         let mut ring: IoUring<squeue::Entry, cqueue::Entry> =
             IoUring::builder()
                 .setup_defer_taskrun()

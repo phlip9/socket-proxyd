@@ -49,11 +49,14 @@ mod test {
     use io_uring::types::{DestinationSlot, Fd, Fixed};
     use std::io;
     use std::io::{Read as _, Write as _};
-    use std::net::Ipv6Addr;
+    use std::mem;
     use std::net::SocketAddr;
     use std::net::TcpListener;
+    use std::net::{Ipv6Addr, TcpStream};
+    use std::os::fd::AsRawFd;
     use std::thread;
 
+    use crate::uring::buf_ring::{IouBufRing, pagesize};
     use crate::uring::op::UserData;
 
     use super::*;
@@ -352,8 +355,12 @@ mod test {
             TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
                 .unwrap();
         let server_addr = server_listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = server_listener.accept().unwrap();
+
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(server_addr).unwrap();
+
+            stream.write_all(b"Hello, world!").unwrap();
+
             let mut buf = Vec::new();
             stream.read_to_end(&mut buf).unwrap();
 
@@ -367,46 +374,27 @@ mod test {
                 .setup_single_issuer()
                 .build(8)
                 .unwrap();
-        let (submitter, mut sq, mut cq) = ring.split();
+        let (mut submitter, mut sq, mut cq) = ring.split();
 
         let nfds = 2;
         submitter.register_files_sparse(nfds).unwrap();
 
-        // (1/5) `socket` (direct)
-        let sock_fd = Fixed(0);
-        let user_data =
-            UserData::new(cid, opcode::Socket::CODE, sock_fd.0 as i32);
-        let sqe = opcode::Socket::new(
-            socket2::Domain::IPV6.into(),
-            socket2::Type::STREAM.into(),
-            socket2::Protocol::TCP.into(),
-        )
-        .file_index(Some(
-            DestinationSlot::try_from_slot_target(sock_fd.0).unwrap(),
-        ))
-        .build()
-        .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
-        .user_data(user_data.to_u64());
-        unsafe { sq.push(&sqe).unwrap() };
+        let nentries = 2;
+        let bgid = 0;
+        let buf_capacity = pagesize();
+        let mut buf_ring = IouBufRing::new(2, 0, buf_capacity as u32).unwrap();
+        buf_ring.register(&mut submitter).unwrap();
 
-        // (2/5) `connect`
-        let addr = SockAddr::from(server_addr);
+        // (1) `accept` (direct)
+        let sock_fd = Fd(server_listener.as_raw_fd());
+        let mut sock_addr_storage: libc::sockaddr = unsafe { mem::zeroed() };
+        let mut sock_addr_len: libc::socklen_t = 0;
         let user_data =
-            UserData::new(cid, opcode::Connect::CODE, sock_fd.0 as i32);
-        let sqe = opcode::Connect::new(sock_fd, addr.as_ptr(), addr.len())
-            .build()
-            .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
-            .user_data(user_data.to_u64());
-        unsafe { sq.push(&sqe).unwrap() };
-
-        // (3/5) `send` "Hello"
-        let user_data =
-            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
-        let send_buf = b"Hello";
-        let sqe = opcode::Send::new(
+            UserData::new(cid, opcode::Accept::CODE, sock_fd.0 as i32);
+        let sqe = opcode::Accept::new(
             sock_fd,
-            send_buf.as_ptr(),
-            send_buf.len() as u32,
+            &mut sock_addr_storage as _,
+            &mut sock_addr_len as _,
         )
         .flags(libc::MSG_WAITALL)
         .build()
@@ -414,51 +402,68 @@ mod test {
         .user_data(user_data.to_u64());
         unsafe { sq.push(&sqe).unwrap() };
 
-        // (4/5) `send` ", world!"
-        let user_data =
-            UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
-        let send_buf = b", world!";
-        // let sqe = opcode::Send::new(Fixed(123), send_buf.as_ptr(), send_buf.len() as u32)
-        let sqe = opcode::Send::new(
-            sock_fd,
-            send_buf.as_ptr(),
-            send_buf.len() as u32,
-        )
-        .flags(libc::MSG_WAITALL)
-        .build()
-        .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
-        .user_data(user_data.to_u64());
-        unsafe { sq.push(&sqe).unwrap() };
-
-        // (5/5) `close`
-        let user_data =
-            UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
-        let sqe = opcode::Close::new(sock_fd)
-            .build()
-            .user_data(user_data.to_u64());
-        unsafe { sq.push(&sqe).unwrap() };
-
-        // // (5/5) `shutdown`
-        // let user_data = UserData::new(cid, opcode::Shutdown::CODE, sock_fd.0 as i32);
-        // let sqe = opcode::Shutdown::new(sock_fd, libc::SHUT_WR)
+        // // (3/5) `send` "Hello"
+        // let user_data =
+        //     UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        // let send_buf = b"Hello";
+        // let sqe = opcode::Send::new(
+        //     sock_fd,
+        //     send_buf.as_ptr(),
+        //     send_buf.len() as u32,
+        // )
+        // .flags(libc::MSG_WAITALL)
+        // .build()
+        // .flags(Flags::IO_LINK | Flags::SKIP_SUCCESS)
+        // .user_data(user_data.to_u64());
+        // unsafe { sq.push(&sqe).unwrap() };
+        //
+        // // (4/5) `send` ", world!"
+        // let user_data =
+        //     UserData::new(cid, opcode::Send::CODE, sock_fd.0 as i32);
+        // let send_buf = b", world!";
+        // // let sqe = opcode::Send::new(Fixed(123), send_buf.as_ptr(), send_buf.len() as u32)
+        // let sqe = opcode::Send::new(
+        //     sock_fd,
+        //     send_buf.as_ptr(),
+        //     send_buf.len() as u32,
+        // )
+        // .flags(libc::MSG_WAITALL)
+        // .build()
+        // .flags(Flags::IO_HARDLINK | Flags::SKIP_SUCCESS)
+        // .user_data(user_data.to_u64());
+        // unsafe { sq.push(&sqe).unwrap() };
+        //
+        // // (5/5) `close`
+        // let user_data =
+        //     UserData::new(cid, opcode::Close::CODE, sock_fd.0 as i32);
+        // let sqe = opcode::Close::new(sock_fd)
         //     .build()
         //     .user_data(user_data.to_u64());
         // unsafe { sq.push(&sqe).unwrap() };
+        //
+        // // // (5/5) `shutdown`
+        // // let user_data = UserData::new(cid, opcode::Shutdown::CODE, sock_fd.0 as i32);
+        // // let sqe = opcode::Shutdown::new(sock_fd, libc::SHUT_WR)
+        // //     .build()
+        // //     .user_data(user_data.to_u64());
+        // // unsafe { sq.push(&sqe).unwrap() };
+        //
+        // // Submit all the requests and wait for completions
+        // sq.sync();
+        //
+        // submitter.submit_and_wait(1).unwrap();
+        // cq.sync();
+        //
+        // server.join().unwrap();
+        //
+        // for cqe in &mut cq {
+        //     dbg!(&cqe);
+        //     let _ = dbg!(cqe.result_ok());
+        //     let _ = dbg!(cqe.flags());
+        //     dbg!(UserData::from_u64(cqe.user_data()));
+        // }
 
-        // Submit all the requests and wait for completions
-        sq.sync();
-
-        submitter.submit_and_wait(1).unwrap();
-        cq.sync();
-
-        server.join().unwrap();
-
-        for cqe in &mut cq {
-            dbg!(&cqe);
-            let _ = dbg!(cqe.result_ok());
-            let _ = dbg!(cqe.flags());
-            dbg!(UserData::from_u64(cqe.user_data()));
-        }
+        buf_ring.unregister(&mut submitter).unwrap();
     }
 
     trait CqeEntryExt {
